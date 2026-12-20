@@ -1407,19 +1407,49 @@ def _int_param(params, name, default):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def send_json(self, status, value):
+    def send_json(self, status, value, head_only=False):
         body = json.dumps(value).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        if not head_only:
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        route = urlparse(self.path).path.rstrip("/") or "/"
+        if route == "/healthz":
+            self.send_json(200, {"status": "ok"}, head_only=True)
+            return
+        if route in ("/", "/dashboard", "/dashboard.html"):
+            html_path = ROOT / "dashboard.html"
+            if not html_path.is_file():
+                self.send_json(404, {"error": "dashboard.html was not found"}, head_only=True)
+                return
+            size = html_path.stat().st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        self.send_response(404)
+        self.end_headers()
 
     def do_GET(self):
         parsed = urlparse(self.path)
         route = parsed.path.rstrip("/") or "/"
         params = parse_qs(parsed.query)
+
+        if route == "/healthz":
+            self.send_json(200, {"status": "ok"})
+            return
+
+        if route == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
 
         if route == "/api/india/overview":
             try:
