@@ -4,6 +4,7 @@ import datetime
 import email.utils
 import gzip
 import html
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
@@ -1406,155 +1407,156 @@ def _int_param(params, name, default):
         return default
 
 
-class Handler(BaseHTTPRequestHandler):
-    def send_json(self, status, value, head_only=False):
+def dispatch_request(method, full_path):
+    """Unified request router shared by ThreadingHTTPServer and WSGI (gunicorn)."""
+    method_up = (method or "GET").upper()
+    is_head = method_up == "HEAD"
+
+    def json_res(status, value):
         body = json.dumps(value).encode("utf-8")
+        headers = [
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+        ]
+        return status, headers, (b"" if is_head else body)
+
+    def bytes_res(status, content_type, body):
+        headers = [
+            ("Content-Type", content_type),
+            ("Content-Length", str(len(body))),
+            ("Cache-Control", "no-store"),
+        ]
+        return status, headers, (b"" if is_head else body)
+
+    if method_up not in ("GET", "HEAD"):
+        return json_res(405, {"error": "Method not allowed"})
+
+    parsed = urlparse(full_path or "/")
+    route = parsed.path.rstrip("/") or "/"
+    params = parse_qs(parsed.query)
+
+    if route == "/healthz":
+        return json_res(200, {"status": "ok"})
+
+    if route == "/favicon.ico":
+        return 204, [], b""
+
+    if route == "/api/india/overview":
+        try:
+            return json_res(200, build_india_overview())
+        except MarketError as exc:
+            return json_res(502, {"error": str(exc)})
+
+    if route == "/api/india/suggestions":
+        force = _first_param(params, "refresh", "") == "1"
+        try:
+            return json_res(200, build_india_suggestions(force=force))
+        except MarketError as exc:
+            return json_res(502, {"error": str(exc)})
+
+    if route == "/api/india/movers":
+        tf = _first_param(params, "tf", "1d")
+        force = _first_param(params, "refresh", "") == "1"
+        try:
+            return json_res(200, build_india_movers(timeframe=tf, force=force))
+        except MarketError as exc:
+            return json_res(502, {"error": str(exc)})
+
+    if route == "/api/india/search":
+        q = _first_param(params, "q", "")
+        return json_res(200, search_indian_stocks(q))
+
+    if route == "/api/india/news":
+        q = _first_param(params, "q", "")
+        sym = _first_param(params, "symbol", "")
+        name = _first_param(params, "name", "")
+        return json_res(200, fetch_india_news(query=q, symbol=sym, name=name))
+
+    if route == "/api/india/stock":
+        raw_sym = _first_param(params, "symbol", "") or _first_param(params, "q", "") or "RELIANCE.NS"
+        horizon = _first_param(params, "horizon", "15d")
+        stop_pct = _float_param(params, "stop_pct")
+        target_pct = _float_param(params, "target_pct")
+        replays = _int_param(params, "replays", 5000)
+        seed = _int_param(params, "seed", 19)
+        try:
+            symbol = resolve_indian_symbol(raw_sym)
+            details = compute_stock_details(symbol)
+            prediction = compute_prediction(
+                details, horizon=horizon, stop_pct=stop_pct, target_pct=target_pct, replays=replays, seed=seed
+            )
+            news = fetch_india_news(symbol=details["symbol"], name=details["name"])
+            clean_details = {k: v for k, v in details.items() if not k.startswith("_")}
+            return json_res(200, {
+                "stock": clean_details,
+                "prediction": prediction,
+                "news": news,
+            })
+        except MarketError as exc:
+            return json_res(400, {"error": str(exc), "symbol": raw_sym})
+
+    if route == "/api/dashboard":
+        return json_res(200, build_dashboard())
+
+    if route.startswith("/api/"):
+        key = route[len("/api/"):]
+        if key in ARTIFACTS:
+            data, err, meta = read_artifact(key)
+            if not meta["exists"]:
+                return json_res(404, {"error": f"{meta['path']} was not found"})
+            if err:
+                return json_res(500, {"error": err})
+            return json_res(200, data)
+
+    if route in ("/", "/dashboard", "/dashboard.html"):
+        html_path = ROOT / "dashboard.html"
+        if not html_path.is_file():
+            return json_res(404, {"error": "dashboard.html was not found"})
+        return bytes_res(200, "text/html; charset=utf-8", html_path.read_bytes())
+
+    return json_res(404, {"error": "Not found"})
+
+
+def app(environ, start_response):
+    """WSGI entrypoint so Render's default `gunicorn app:app` also works."""
+    path = environ.get("PATH_INFO", "/")
+    qs = environ.get("QUERY_STRING", "")
+    full_path = f"{path}?{qs}" if qs else path
+    status, headers, body = dispatch_request(environ.get("REQUEST_METHOD", "GET"), full_path)
+    phrase = HTTPStatus(status).phrase
+    start_response(f"{status} {phrase}", headers)
+    return [body]
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _handle(self):
+        status, headers, body = dispatch_request(self.command, self.path)
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
-        if not head_only:
+        if body:
             self.wfile.write(body)
 
     def do_HEAD(self):
-        route = urlparse(self.path).path.rstrip("/") or "/"
-        if route == "/healthz":
-            self.send_json(200, {"status": "ok"}, head_only=True)
-            return
-        if route in ("/", "/dashboard", "/dashboard.html"):
-            html_path = ROOT / "dashboard.html"
-            if not html_path.is_file():
-                self.send_json(404, {"error": "dashboard.html was not found"}, head_only=True)
-                return
-            size = html_path.stat().st_size
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(size))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            return
-        self.send_response(404)
-        self.end_headers()
+        self._handle()
 
     def do_GET(self):
-        parsed = urlparse(self.path)
-        route = parsed.path.rstrip("/") or "/"
-        params = parse_qs(parsed.query)
-
-        if route == "/healthz":
-            self.send_json(200, {"status": "ok"})
-            return
-
-        if route == "/favicon.ico":
-            self.send_response(204)
-            self.end_headers()
-            return
-
-        if route == "/api/india/overview":
-            try:
-                self.send_json(200, build_india_overview())
-            except MarketError as exc:
-                self.send_json(502, {"error": str(exc)})
-            return
-
-        if route == "/api/india/suggestions":
-            force = _first_param(params, "refresh", "") == "1"
-            try:
-                self.send_json(200, build_india_suggestions(force=force))
-            except MarketError as exc:
-                self.send_json(502, {"error": str(exc)})
-            return
-
-        if route == "/api/india/movers":
-            tf = _first_param(params, "tf", "1d")
-            force = _first_param(params, "refresh", "") == "1"
-            try:
-                self.send_json(200, build_india_movers(timeframe=tf, force=force))
-            except MarketError as exc:
-                self.send_json(502, {"error": str(exc)})
-            return
-
-        if route == "/api/india/search":
-            q = _first_param(params, "q", "")
-            self.send_json(200, search_indian_stocks(q))
-            return
-
-        if route == "/api/india/news":
-            q = _first_param(params, "q", "")
-            sym = _first_param(params, "symbol", "")
-            name = _first_param(params, "name", "")
-            self.send_json(200, fetch_india_news(query=q, symbol=sym, name=name))
-            return
-
-        if route == "/api/india/stock":
-            raw_sym = _first_param(params, "symbol", "") or _first_param(params, "q", "") or "RELIANCE.NS"
-            horizon = _first_param(params, "horizon", "15d")
-            stop_pct = _float_param(params, "stop_pct")
-            target_pct = _float_param(params, "target_pct")
-            replays = _int_param(params, "replays", 5000)
-            seed = _int_param(params, "seed", 19)
-            try:
-                symbol = resolve_indian_symbol(raw_sym)
-                details = compute_stock_details(symbol)
-                prediction = compute_prediction(
-                    details, horizon=horizon, stop_pct=stop_pct, target_pct=target_pct, replays=replays, seed=seed
-                )
-                news = fetch_india_news(symbol=details["symbol"], name=details["name"])
-                clean_details = {k: v for k, v in details.items() if not k.startswith("_")}
-                self.send_json(200, {
-                    "stock": clean_details,
-                    "prediction": prediction,
-                    "news": news,
-                })
-            except MarketError as exc:
-                self.send_json(400, {"error": str(exc), "symbol": raw_sym})
-            return
-
-        if route == "/api/dashboard":
-            self.send_json(200, build_dashboard())
-            return
-
-        if route.startswith("/api/"):
-            key = route[len("/api/"):]
-            if key in ARTIFACTS:
-                data, err, meta = read_artifact(key)
-                if not meta["exists"]:
-                    self.send_json(404, {"error": f"{meta['path']} was not found"})
-                    return
-                if err:
-                    self.send_json(500, {"error": err})
-                    return
-                self.send_json(200, data)
-                return
-
-        if route in ("/", "/dashboard", "/dashboard.html"):
-            html_path = ROOT / "dashboard.html"
-            if not html_path.is_file():
-                self.send_json(404, {"error": "dashboard.html was not found"})
-                return
-            body = html_path.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-            return
-
-        self.send_json(404, {"error": "Not found"})
+        self._handle()
 
     def log_message(self, format, *args):
-        print("%s - %s" % (self.address_string(), format % args))
+        print("%s - %s" % (self.address_string(), format % args), flush=True)
 
 
 if __name__ == "__main__":
-    host = os.environ.get("HOST", "0.0.0.0" if os.environ.get("PORT") else "127.0.0.1")
-    port = int(os.environ.get("PORT", "8000"))
+    port_env = os.environ.get("PORT", "").strip()
+    port = int(port_env) if port_env else 8000
+    host = os.environ.get("APP_HOST", "0.0.0.0" if (port_env or os.environ.get("RENDER")) else "127.0.0.1")
     server = ThreadingHTTPServer((host, port), Handler)
-    print(f"Indian Stock & Day Trader Dashboard running at http://{host}:{port}")
+    print(f"Indian Stock & Day Trader Dashboard running at http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping dashboard server.")
+        print("\nStopping dashboard server.", flush=True)
         server.server_close()

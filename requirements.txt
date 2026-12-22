@@ -1,1 +1,1 @@
-# Standard library only (Python 3.8+); no external packages required.
+gunicorn>=21.2.0
