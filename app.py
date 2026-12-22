@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import random
 import re
 import statistics
@@ -25,6 +26,8 @@ TRADER = ROOT / "trader"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 HOSTS = ("query2", "query1")
+SERVER_STARTED_TS = time.time()
+SERVER_STARTED_IST = datetime.datetime.now(tz=IST).strftime("%Y-%m-%d %H:%M:%S IST")
 
 # Legacy / local day-trader-skill artifacts
 ARTIFACTS = {
@@ -1407,6 +1410,80 @@ def _int_param(params, name, default):
         return default
 
 
+def _probe_endpoint(name, fn):
+    t0 = time.time()
+    try:
+        detail = fn()
+        return {"name": name, "ok": True, "latency_ms": int((time.time() - t0) * 1000), "detail": detail}
+    except Exception as exc:
+        return {"name": name, "ok": False, "latency_ms": int((time.time() - t0) * 1000), "detail": str(exc)}
+
+
+def build_system_status(probe=False):
+    with _CACHE_LOCK:
+        cache_count = len(_CACHE)
+
+    uptime_sec = max(0, int(time.time() - SERVER_STARTED_TS))
+    probes = []
+    if probe:
+        def check_chart():
+            res = fetch_yahoo_chart("^NSEI", range_str="5d", interval="1d", ttl=0)
+            p = (res.get("meta") or {}).get("regularMarketPrice")
+            return f"NIFTY 50 price {p}" if p else "Chart JSON OK"
+
+        def check_search():
+            raw = _http_get("https://query2.finance.yahoo.com/v1/finance/search?q=RELIANCE&quotesCount=3&newsCount=0&region=IN&lang=en-IN", timeout=8)
+            data = json.loads(raw.decode("utf-8", "replace"))
+            return f"{len(data.get('quotes') or [])} matches"
+
+        def check_news():
+            raw = _http_get("https://news.google.com/rss/search?q=NSE+India&hl=en-IN&gl=IN&ceid=IN:en", timeout=8, accept="application/rss+xml, application/xml")
+            items = _parse_rss_feed(raw, "Google News India")
+            return f"{len(items)} stories"
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            probes = list(pool.map(lambda args: _probe_endpoint(*args), [
+                ("Yahoo Finance Chart API", check_chart),
+                ("Yahoo Finance India Search", check_search),
+                ("Google News India RSS", check_news),
+            ]))
+
+    return {
+        "status": "ok",
+        "environment": "Render" if os.environ.get("RENDER") else "Local",
+        "python_version": platform.python_version(),
+        "started_ist": SERVER_STARTED_IST,
+        "now_ist": _ist_now().strftime("%Y-%m-%d %H:%M:%S IST"),
+        "uptime_seconds": uptime_sec,
+        "cache_entries": cache_count,
+        "market": ist_market_status(),
+        "probes": probes,
+    }
+
+
+def fetch_batch_quotes(symbols_raw):
+    raw_list = [s.strip() for s in str(symbols_raw or "").split(",") if s.strip()]
+    resolved = []
+    seen = set()
+    for item in raw_list[:35]:
+        sym = resolve_indian_symbol(item)
+        if sym not in seen:
+            seen.add(sym)
+            resolved.append(sym)
+    if not resolved:
+        return {"checked_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST"), "quotes": {}}
+
+    quotes = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda s: _quick_quote(s, s), resolved))
+    for q in results:
+        quotes[q["symbol"]] = q
+    return {
+        "checked_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST"),
+        "quotes": quotes,
+    }
+
+
 def dispatch_request(method, full_path):
     """Unified request router shared by ThreadingHTTPServer and WSGI (gunicorn)."""
     method_up = (method or "GET").upper()
@@ -1462,6 +1539,14 @@ def dispatch_request(method, full_path):
             return json_res(200, build_india_movers(timeframe=tf, force=force))
         except MarketError as exc:
             return json_res(502, {"error": str(exc)})
+
+    if route == "/api/india/status":
+        probe = _first_param(params, "probe", "") == "1"
+        return json_res(200, build_system_status(probe=probe))
+
+    if route == "/api/india/quotes":
+        symbols_raw = _first_param(params, "symbols", "")
+        return json_res(200, fetch_batch_quotes(symbols_raw))
 
     if route == "/api/india/search":
         q = _first_param(params, "q", "")

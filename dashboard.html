@@ -313,7 +313,7 @@
     .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
-    input[type="number"], input[type="search"], select {
+    input[type="number"], input[type="search"], input[type="text"], textarea, select {
       background: var(--input-bg);
       border: 1px solid var(--line);
       border-radius: 8px;
@@ -324,6 +324,12 @@
     }
     input[type="number"] { width: 84px; }
     .field-grp { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+    .form-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .form-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); min-width: 0; }
+    .form-field input, .form-field textarea { width: 100%; }
+    .form-field textarea { min-height: 58px; resize: vertical; }
+    .btn-sm { padding: 4px 8px; font-size: 12px; border-radius: 7px; }
+    .btn-danger { color: var(--red); border-color: rgba(255, 110, 125, 0.35); }
 
     /* Range bar */
     .range-track {
@@ -418,11 +424,12 @@
     @media (max-width: 1060px) {
       .grid-main, .grid-3, .grid-2 { grid-template-columns: 1fr; }
       .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .ret-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     }
     @media (max-width: 600px) {
       main { padding: 10px 10px 32px; }
-      .grid-4 { grid-template-columns: 1fr; }
+      .grid-4, .form-grid { grid-template-columns: 1fr; }
       .ret-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
@@ -488,11 +495,12 @@
 
   const TABS = [
     { id: "india", label: "Stock Details & Forecast" },
+    { id: "mywatchlist", label: "My Watchlist & Notes" },
     { id: "movers", label: "Most Bought & Sold" },
     { id: "suggestions", label: "Suggested Stocks" },
     { id: "news", label: "India News" },
     { id: "watchlist", label: "NSE Watchlist" },
-    { id: "legacy", label: "Local Pipeline Files" },
+    { id: "status", label: "System Status" },
   ];
 
   const THEMES = [
@@ -501,6 +509,8 @@
     ["carbon", "Bg: Carbon Slate"],
     ["light", "Bg: Daylight Clean"],
   ];
+
+  const WATCHLIST_KEY = "india_user_watchlist_v1";
 
   let activeTab = "india";
   let overviewData = null;
@@ -513,12 +523,36 @@
   let moversTimeframe = "1d";
   let moversQuery = "";
   let customNewsData = null;
-  let legacyData = null;
+  let statusData = null;
+  let statusLoading = false;
+  let myWatchlist = loadSavedWatchlist();
+  let myWatchQuotes = {};
+  let myWatchQuotesChecked = "";
+  let myWatchLoading = false;
+  let myDraft = { editId: null, symbol: "", name: "", buyLimit: "", sellTarget: "", stopLoss: "", qty: "", notes: "" };
   let selectedSymbol = "RELIANCE.NS";
   let forecastOpts = { horizon: "15d", stopPct: "", targetPct: "", seed: 19 };
   let searchTimer = null;
   let newsSearchInputVal = "";
   let currentTheme = localStorage.getItem("india_dash_theme") || "emerald";
+
+  function loadSavedWatchlist() {
+    try {
+      const raw = localStorage.getItem(WATCHLIST_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function persistSavedWatchlist() {
+    try {
+      localStorage.setItem(WATCHLIST_KEY, JSON.stringify(myWatchlist));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 
   function applyTheme(theme) {
     currentTheme = theme || "emerald";
@@ -640,10 +674,11 @@
     const bar = document.getElementById("tabBar");
     bar.innerHTML = "";
     for (const t of TABS) {
+      const label = t.id === "mywatchlist" && myWatchlist.length ? `${t.label} (${myWatchlist.length})` : t.label;
       bar.appendChild(el("button", {
         type: "button",
         class: "tab" + (activeTab === t.id ? " active" : ""),
-        text: t.label,
+        text: label,
         onclick: () => setTab(t.id),
       }));
     }
@@ -653,11 +688,14 @@
     activeTab = id;
     renderTabs();
     renderContent();
+    if (id === "mywatchlist" && myWatchlist.length && !myWatchLoading) {
+      loadMyWatchQuotes();
+    }
     if (id === "movers" && !moversData && !moversLoading) {
       loadMovers(false);
     }
-    if (id === "legacy" && !legacyData) {
-      loadLegacy();
+    if (id === "status" && !statusData && !statusLoading) {
+      loadSystemStatus(false);
     }
   }
 
@@ -882,6 +920,12 @@
           el("div", { class: "controls" }, [
             el("h2", { style: "margin:0; font-size:20px", text: s.name }),
             el("span", { class: "badge india", text: `${s.symbol} · ${s.exchange}` }),
+            el("button", {
+              type: "button",
+              class: "btn-sm",
+              text: "+ Save to My Watchlist",
+              onclick: () => openWatchlistWithStock(s, p),
+            }),
           ]),
           el("div", { class: "muted small mt-8", text: `Updated: ${s.updated_ist} · Currency: ${s.currency}` }),
         ]),
@@ -1463,30 +1507,423 @@
     ]);
   }
 
-  function renderLegacyTab() {
-    if (!legacyData) return el("div", { class: "panel", text: "Loading local trader/ files..." });
-    const files = legacyData._files || {};
-    const keys = Object.keys(files);
-    return el("div", { class: "panel" }, [
-      el("h2", { text: "Local day-trader-skill Pipeline Files (trader/)" }),
-      el("div", { class: "table-wrap" }, el("table", {}, [
+  function renderStatusTab() {
+    const root = el("div", { class: "grid" });
+
+    function fmtUptime(sec) {
+      const s = Number(sec || 0);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const rem = s % 60;
+      if (h > 0) return `${h}h ${m}m ${rem}s`;
+      if (m > 0) return `${m}m ${rem}s`;
+      return `${rem}s`;
+    }
+
+    root.appendChild(el("div", { class: "panel" }, [
+      el("div", { class: "row" }, [
+        el("div", {}, [
+          el("h2", { style: "margin:0", text: "System Status & Health" }),
+          el("div", { class: "muted small mt-8", text: statusData ? `Last checked: ${statusData.now_ist} · Started: ${statusData.started_ist}` : "Checking server status..." }),
+        ]),
+        el("div", { class: "controls" }, [
+          el("button", {
+            type: "button",
+            disabled: statusLoading,
+            text: "Refresh Status",
+            onclick: () => loadSystemStatus(false),
+          }),
+          el("button", {
+            type: "button",
+            class: "primary",
+            disabled: statusLoading,
+            text: statusLoading ? "Probing..." : "Run Live Connectivity Probe",
+            onclick: () => loadSystemStatus(true),
+          }),
+        ]),
+      ]),
+    ]));
+
+    if (!statusData) {
+      root.appendChild(el("div", { class: "empty", text: statusLoading ? "Fetching system status..." : "Click Refresh Status to inspect service health." }));
+      return root;
+    }
+
+    const mkt = statusData.market || {};
+    root.appendChild(el("div", { class: "grid grid-4" }, [
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "Service Health" }),
+        el("div", { class: "stat-val pos", text: String(statusData.status || "ok").toUpperCase() }),
+        el("div", { class: "stat-sub", text: "/healthz responding normally" }),
+      ]),
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "Runtime Environment" }),
+        el("div", { class: "stat-val", text: statusData.environment || "-" }),
+        el("div", { class: "stat-sub", text: `Python ${statusData.python_version || "-"}` }),
+      ]),
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "Server Uptime" }),
+        el("div", { class: "stat-val", text: fmtUptime(statusData.uptime_seconds) }),
+        el("div", { class: "stat-sub", text: `Cache: ${statusData.cache_entries ?? 0} entries` }),
+      ]),
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "NSE / BSE Session" }),
+        el("div", { class: "stat-val " + (mkt.open ? "pos" : "warn-text"), text: mkt.open ? "OPEN" : "CLOSED" }),
+        el("div", { class: "stat-sub", text: mkt.reason || mkt.hours || "" }),
+      ]),
+    ]));
+
+    const probes = statusData.probes || [];
+    root.appendChild(el("div", { class: "panel" }, [
+      el("div", { class: "row mb-12" }, [
+        el("h2", { style: "margin:0", text: "Upstream Data Feeds (Yahoo Finance & Google News India)" }),
+        el("span", { class: "badge info", text: probes.length ? `${probes.filter(x => x.ok).length}/${probes.length} reachable` : "Not probed yet" }),
+      ]),
+      probes.length
+        ? el("div", { class: "table-wrap" }, el("table", {}, [
+            el("thead", {}, el("tr", {}, [
+              el("th", { class: "left", text: "Upstream Service" }),
+              el("th", { class: "left", text: "Status" }),
+              el("th", { text: "Latency" }),
+              el("th", { class: "left", text: "Result" }),
+            ])),
+            el("tbody", {}, probes.map(pr => el("tr", {}, [
+              el("td", { class: "left", text: pr.name }),
+              el("td", { class: "left" }, el("span", { class: pr.ok ? "badge ok" : "badge bad", text: pr.ok ? "OK" : "ERROR" })),
+              el("td", { class: "muted", text: `${pr.latency_ms} ms` }),
+              el("td", { class: "left wrap muted", text: pr.detail || "-" }),
+            ]))),
+          ]))
+        : el("div", { class: "muted small", text: "Click 'Run Live Connectivity Probe' above to test live outbound HTTPS reachability and latency to Yahoo Finance and Google News India." }),
+      el("p", { class: "muted small mt-12", style: "margin-bottom:0", text: "Render Free Tier note: Instances sleep after 15 minutes of inactivity and wake in ~30-50s. Your personal Watchlist & Trade Notes are saved in your browser's localStorage so they persist across server sleeps." }),
+    ]));
+
+    return root;
+  }
+
+  function openWatchlistWithStock(stock, pred) {
+    const existing = myWatchlist.find(w => w.symbol === stock.symbol);
+    if (existing) {
+      myDraft = {
+        editId: existing.id,
+        symbol: existing.symbol,
+        name: existing.name || stock.name,
+        buyLimit: existing.buyLimit ?? "",
+        sellTarget: existing.sellTarget ?? "",
+        stopLoss: existing.stopLoss ?? "",
+        qty: existing.qty ?? "",
+        notes: existing.notes || "",
+      };
+    } else {
+      myDraft = {
+        editId: null,
+        symbol: stock.symbol,
+        name: stock.name,
+        buyLimit: String(stock.price),
+        sellTarget: pred?.target_price ? String(pred.target_price) : "",
+        stopLoss: pred?.stop_price ? String(pred.stop_price) : "",
+        qty: "",
+        notes: "",
+      };
+    }
+    setTab("mywatchlist");
+  }
+
+  function renderMyWatchlistTab() {
+    const root = el("div", { class: "grid" });
+
+    let inBuyZone = 0;
+    let exitsHit = 0;
+    let plannedCapital = 0;
+
+    for (const item of myWatchlist) {
+      const q = myWatchQuotes[item.symbol];
+      const lp = q && !q.error ? Number(q.price) : null;
+      const buy = Number(item.buyLimit);
+      const sell = Number(item.sellTarget);
+      const stop = Number(item.stopLoss);
+      const qty = Number(item.qty);
+      if (lp !== null && buy > 0 && lp <= buy) inBuyZone += 1;
+      if (lp !== null && ((sell > 0 && lp >= sell) || (stop > 0 && lp <= stop))) exitsHit += 1;
+      if (qty > 0 && buy > 0) plannedCapital += qty * buy;
+    }
+
+    root.appendChild(el("div", { class: "grid grid-4" }, [
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "Saved Stocks" }),
+        el("div", { class: "stat-val", text: String(myWatchlist.length) }),
+        el("div", { class: "stat-sub", text: myWatchQuotesChecked ? `Prices: ${myWatchQuotesChecked}` : "Stored in browser localStorage" }),
+      ]),
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "In Buy Zone (<= Limit)" }),
+        el("div", { class: "stat-val pos", text: String(inBuyZone) }),
+        el("div", { class: "stat-sub", text: "Live price at/below buy limit" }),
+      ]),
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "Targets / Stops Hit" }),
+        el("div", { class: "stat-val warn-text", text: String(exitsHit) }),
+        el("div", { class: "stat-sub", text: "Sell target or stop triggered" }),
+      ]),
+      el("div", { class: "panel" }, [
+        el("div", { class: "stat-label", text: "Planned Buy Value" }),
+        el("div", { class: "stat-val", text: plannedCapital > 0 ? fmtInr(plannedCapital) : "-" }),
+        el("div", { class: "stat-sub", text: "Sum of Qty x Buy Limit" }),
+      ]),
+    ]));
+
+    // Add / Edit Form
+    const formEl = el("form", {
+      class: "panel",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        await saveWatchlistDraft();
+      },
+    }, [
+      el("div", { class: "row mb-12" }, [
+        el("h2", { style: "margin:0", text: myDraft.editId ? `Edit ${myDraft.symbol}` : "Add Stock, Buying Limit & Selling Notes" }),
+        el("div", { class: "controls" }, [
+          myDraft.editId ? el("button", {
+            type: "button",
+            text: "Cancel Edit",
+            onclick: () => {
+              myDraft = { editId: null, symbol: "", name: "", buyLimit: "", sellTarget: "", stopLoss: "", qty: "", notes: "" };
+              renderContent();
+            },
+          }) : null,
+        ]),
+      ]),
+      el("div", { class: "form-grid" }, [
+        el("label", { class: "form-field" }, [
+          el("span", { text: "Stock Name or Symbol *" }),
+          el("input", {
+            type: "text",
+            required: true,
+            placeholder: "e.g. RELIANCE.NS or TCS",
+            value: myDraft.symbol,
+            oninput: (e) => { myDraft.symbol = e.target.value; },
+          }),
+        ]),
+        el("label", { class: "form-field" }, [
+          el("span", { text: "Buying Limit (INR)" }),
+          el("input", {
+            type: "number",
+            step: "0.05",
+            min: "0",
+            placeholder: "e.g. 1250",
+            value: myDraft.buyLimit,
+            oninput: (e) => { myDraft.buyLimit = e.target.value; },
+          }),
+        ]),
+        el("label", { class: "form-field" }, [
+          el("span", { text: "Sell Target (INR)" }),
+          el("input", {
+            type: "number",
+            step: "0.05",
+            min: "0",
+            placeholder: "e.g. 1420",
+            value: myDraft.sellTarget,
+            oninput: (e) => { myDraft.sellTarget = e.target.value; },
+          }),
+        ]),
+        el("label", { class: "form-field" }, [
+          el("span", { text: "Stop Loss (INR)" }),
+          el("input", {
+            type: "number",
+            step: "0.05",
+            min: "0",
+            placeholder: "e.g. 1190",
+            value: myDraft.stopLoss,
+            oninput: (e) => { myDraft.stopLoss = e.target.value; },
+          }),
+        ]),
+        el("label", { class: "form-field" }, [
+          el("span", { text: "Planned Qty" }),
+          el("input", {
+            type: "number",
+            step: "1",
+            min: "0",
+            placeholder: "e.g. 20",
+            value: myDraft.qty,
+            oninput: (e) => { myDraft.qty = e.target.value; },
+          }),
+        ]),
+      ]),
+      el("div", { class: "mt-12" }, [
+        el("label", { class: "form-field" }, [
+          el("span", { text: "Buying & Selling Notes (entry thesis, partial profit plan, exit rules)" }),
+          el("textarea", {
+            placeholder: "e.g. Buy near 20 DMA support; sell 50% at target, trail remaining stop to cost...",
+            value: myDraft.notes,
+            oninput: (e) => { myDraft.notes = e.target.value; },
+          }),
+        ]),
+      ]),
+      el("div", { class: "row mt-12" }, [
+        el("span", { class: "muted small", text: "Saved privately in your browser (localStorage) — survives Render restarts." }),
+        el("button", { type: "submit", class: "primary", text: myDraft.editId ? "Update Stock" : "Save to Watchlist" }),
+      ]),
+    ]);
+    root.appendChild(formEl);
+
+    // Watchlist Table
+    const fileInput = el("input", {
+      type: "file",
+      accept: ".json,application/json",
+      style: "display:none",
+      onchange: async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          if (!Array.isArray(parsed)) throw new Error("JSON must be an array of watchlist items");
+          const cleaned = parsed.filter(x => x && x.symbol).map(x => ({
+            id: x.id || (Date.now() + "-" + Math.random().toString(36).slice(2, 7)),
+            symbol: String(x.symbol).toUpperCase(),
+            name: String(x.name || x.symbol),
+            buyLimit: x.buyLimit ?? "",
+            sellTarget: x.sellTarget ?? "",
+            stopLoss: x.stopLoss ?? "",
+            qty: x.qty ?? "",
+            notes: String(x.notes || ""),
+            updatedAt: x.updatedAt || new Date().toISOString(),
+          }));
+          myWatchlist = cleaned;
+          persistSavedWatchlist();
+          renderTabs();
+          await loadMyWatchQuotes();
+        } catch (err) {
+          showError("Import failed: " + err.message);
+        }
+      },
+    });
+
+    const listPanel = el("div", { class: "panel" }, [
+      fileInput,
+      el("div", { class: "row mb-12" }, [
+        el("h2", { style: "margin:0", text: "Saved Stocks, Buying Limits & Selling Notes" }),
+        el("div", { class: "controls" }, [
+          el("button", {
+            type: "button",
+            class: "primary",
+            disabled: myWatchLoading || !myWatchlist.length,
+            text: myWatchLoading ? "Refreshing..." : "Refresh Live Prices",
+            onclick: loadMyWatchQuotes,
+          }),
+          el("button", {
+            type: "button",
+            disabled: !myWatchlist.length,
+            text: "Export JSON",
+            onclick: () => {
+              const blob = new Blob([JSON.stringify(myWatchlist, null, 2)], { type: "application/json" });
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = "my-indian-watchlist.json";
+              a.click();
+              URL.revokeObjectURL(a.href);
+            },
+          }),
+          el("button", {
+            type: "button",
+            text: "Import JSON",
+            onclick: () => fileInput.click(),
+          }),
+        ]),
+      ]),
+    ]);
+
+    if (!myWatchlist.length) {
+      listPanel.appendChild(el("div", { class: "empty", text: "Your watchlist is empty. Add any Indian stock above (or click '+ Save to My Watchlist' while viewing a stock) to track buying limits and selling notes." }));
+    } else {
+      listPanel.appendChild(el("div", { class: "table-wrap" }, el("table", {}, [
         el("thead", {}, el("tr", {}, [
-          el("th", { class: "left", text: "Skill / Artifact" }),
-          el("th", { class: "left", text: "File Path" }),
+          el("th", { class: "left", text: "Stock" }),
+          el("th", { text: "Live Price" }),
+          el("th", { text: "Buy Limit" }),
+          el("th", { text: "Sell / Stop" }),
+          el("th", { text: "Qty" }),
           el("th", { class: "left", text: "Status" }),
-          el("th", { class: "left", text: "Modified (UTC)" }),
+          el("th", { class: "left", text: "Selling & Buying Notes" }),
+          el("th", { class: "left", text: "Actions" }),
         ])),
-        el("tbody", {}, keys.map(k => {
-          const f = files[k];
+        el("tbody", {}, myWatchlist.map(item => {
+          const q = myWatchQuotes[item.symbol];
+          const lp = q && !q.error ? Number(q.price) : null;
+          const buy = Number(item.buyLimit);
+          const sell = Number(item.sellTarget);
+          const stop = Number(item.stopLoss);
+
+          const badges = [];
+          if (lp !== null) {
+            if (buy > 0 && lp <= buy) badges.push(el("span", { class: "badge ok", text: "BUY ZONE" }));
+            else if (buy > 0) {
+              const gap = ((lp / buy - 1) * 100).toFixed(1);
+              badges.push(el("span", { class: "badge", text: `+${gap}% above limit` }));
+            }
+            if (sell > 0 && lp >= sell) badges.push(el("span", { class: "badge ok", text: "TARGET HIT" }));
+            if (stop > 0 && lp <= stop) badges.push(el("span", { class: "badge bad", text: "STOP HIT" }));
+          } else {
+            badges.push(el("span", { class: "badge", text: myWatchLoading ? "Loading..." : (q?.error || "Click Refresh") }));
+          }
+
           return el("tr", {}, [
-            el("td", { class: "left", text: k }),
-            el("td", { class: "left muted", text: f.path }),
-            el("td", { class: "left" }, el("span", { class: f.exists ? "badge ok" : "badge", text: f.exists ? "Present" : "Missing" })),
-            el("td", { class: "left muted", text: f.mtime || "-" }),
+            el("td", { class: "left" }, [
+              el("strong", { class: "blue", style: "cursor:pointer", text: item.symbol, onclick: () => {
+                document.getElementById("stockSearchInput").value = item.name || item.symbol;
+                loadStock(item.symbol);
+                setTab("india");
+              } }),
+              el("div", { class: "muted small stock-sub", title: item.name, text: item.name || item.symbol }),
+            ]),
+            el("td", {}, [
+              el("div", { text: lp !== null ? fmtInr(lp) : "-" }),
+              q && !q.error ? el("div", { class: "small " + (q.change_pct >= 0 ? "pos" : "neg"), text: fmtPct(q.change_pct) }) : null,
+            ]),
+            el("td", { text: buy > 0 ? fmtInr(buy) : "-" }),
+            el("td", { class: "small" }, [
+              sell > 0 ? el("div", { class: "pos", text: `Sell ${fmtInr(sell)}` }) : el("div", { class: "muted", text: "-" }),
+              stop > 0 ? el("div", { class: "neg", text: `Stop ${fmtInr(stop)}` }) : null,
+            ]),
+            el("td", { text: item.qty ? String(item.qty) : "-" }),
+            el("td", { class: "left" }, el("div", { class: "controls" }, badges)),
+            el("td", { class: "left wrap small", style: "min-width:170px; max-width:260px", text: item.notes || "-" }),
+            el("td", { class: "left" }, el("div", { class: "controls" }, [
+              el("button", { type: "button", class: "btn-sm", text: "Graph", onclick: () => {
+                document.getElementById("stockSearchInput").value = item.name || item.symbol;
+                loadStock(item.symbol);
+                setTab("india");
+              } }),
+              el("button", { type: "button", class: "btn-sm", text: "Edit", onclick: () => {
+                myDraft = {
+                  editId: item.id,
+                  symbol: item.symbol,
+                  name: item.name || "",
+                  buyLimit: item.buyLimit ?? "",
+                  sellTarget: item.sellTarget ?? "",
+                  stopLoss: item.stopLoss ?? "",
+                  qty: item.qty ?? "",
+                  notes: item.notes || "",
+                };
+                renderContent();
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              } }),
+              el("button", { type: "button", class: "btn-sm btn-danger", text: "Delete", onclick: () => {
+                myWatchlist = myWatchlist.filter(w => w.id !== item.id);
+                if (myDraft.editId === item.id) {
+                  myDraft = { editId: null, symbol: "", name: "", buyLimit: "", sellTarget: "", stopLoss: "", qty: "", notes: "" };
+                }
+                persistSavedWatchlist();
+                renderTabs();
+                renderContent();
+              } }),
+            ])),
           ]);
         })),
-      ])),
-    ]);
+      ])));
+    }
+
+    root.appendChild(listPanel);
+    return root;
   }
 
   function renderContent() {
@@ -1494,11 +1931,12 @@
     root.innerHTML = "";
     const map = {
       india: renderStockAndForecast,
+      mywatchlist: renderMyWatchlistTab,
       movers: renderMoversTab,
       suggestions: renderSuggestionsTab,
       news: renderIndiaNewsTab,
       watchlist: renderWatchlistTab,
-      legacy: renderLegacyTab,
+      status: renderStatusTab,
     };
     root.appendChild((map[activeTab] || renderStockAndForecast)());
   }
@@ -1557,15 +1995,6 @@
     }
   }
 
-  async function loadLegacy() {
-    try {
-      legacyData = await fetchJson("/api/dashboard");
-      renderContent();
-    } catch (err) {
-      showError("Could not load local trader/ files: " + err.message);
-    }
-  }
-
   async function loadSuggestions(force = false) {
     suggestionsLoading = true;
     renderContent();
@@ -1595,9 +2024,95 @@
     }
   }
 
+  async function loadSystemStatus(probe = false) {
+    statusLoading = true;
+    renderContent();
+    try {
+      const url = probe ? "/api/india/status?probe=1" : "/api/india/status";
+      statusData = await fetchJson(url);
+    } catch (err) {
+      showError("Status check error: " + err.message);
+    } finally {
+      statusLoading = false;
+      renderContent();
+    }
+  }
+
+  async function loadMyWatchQuotes() {
+    if (!myWatchlist.length) return;
+    myWatchLoading = true;
+    renderContent();
+    try {
+      const syms = myWatchlist.map(w => w.symbol).join(",");
+      const data = await fetchJson("/api/india/quotes?symbols=" + encodeURIComponent(syms));
+      myWatchQuotes = Object.assign({}, myWatchQuotes, data.quotes || {});
+      myWatchQuotesChecked = data.checked_ist || "";
+    } catch (err) {
+      showError("Watchlist quotes error: " + err.message);
+    } finally {
+      myWatchLoading = false;
+      renderContent();
+    }
+  }
+
+  async function saveWatchlistDraft() {
+    const rawSym = String(myDraft.symbol || "").trim();
+    if (!rawSym) return;
+    showError("");
+
+    let resolvedSym = rawSym.toUpperCase();
+    let resolvedName = myDraft.name || resolvedSym;
+    try {
+      const qData = await fetchJson("/api/india/quotes?symbols=" + encodeURIComponent(rawSym));
+      const firstKey = Object.keys(qData.quotes || {})[0];
+      if (firstKey) {
+        resolvedSym = firstKey;
+        const quoteObj = qData.quotes[firstKey];
+        if (quoteObj && !quoteObj.error && quoteObj.name) {
+          resolvedName = quoteObj.name;
+        }
+        myWatchQuotes = Object.assign({}, myWatchQuotes, qData.quotes || {});
+        myWatchQuotesChecked = qData.checked_ist || myWatchQuotesChecked;
+      }
+    } catch {
+      // Fallback to raw input if offline
+    }
+
+    const entry = {
+      id: myDraft.editId || (Date.now() + "-" + Math.random().toString(36).slice(2, 7)),
+      symbol: resolvedSym,
+      name: resolvedName,
+      buyLimit: myDraft.buyLimit === "" ? "" : Number(myDraft.buyLimit),
+      sellTarget: myDraft.sellTarget === "" ? "" : Number(myDraft.sellTarget),
+      stopLoss: myDraft.stopLoss === "" ? "" : Number(myDraft.stopLoss),
+      qty: myDraft.qty === "" ? "" : Number(myDraft.qty),
+      notes: String(myDraft.notes || "").trim(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (myDraft.editId) {
+      myWatchlist = myWatchlist.map(w => (w.id === myDraft.editId ? entry : w));
+    } else {
+      const existingIdx = myWatchlist.findIndex(w => w.symbol === resolvedSym);
+      if (existingIdx >= 0) {
+        entry.id = myWatchlist[existingIdx].id;
+        myWatchlist[existingIdx] = entry;
+      } else {
+        myWatchlist.unshift(entry);
+      }
+    }
+
+    persistSavedWatchlist();
+    myDraft = { editId: null, symbol: "", name: "", buyLimit: "", sellTarget: "", stopLoss: "", qty: "", notes: "" };
+    renderTabs();
+    renderContent();
+  }
+
   async function refreshAll() {
     const jobs = [loadOverview(), loadStock(selectedSymbol), loadSuggestions(false)];
     if (activeTab === "movers" || moversData) jobs.push(loadMovers(false));
+    if (activeTab === "status" || statusData) jobs.push(loadSystemStatus(false));
+    if ((activeTab === "mywatchlist" || Object.keys(myWatchQuotes).length) && myWatchlist.length) jobs.push(loadMyWatchQuotes());
     await Promise.all(jobs);
   }
 
