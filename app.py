@@ -13,12 +13,14 @@ from pathlib import Path
 import platform
 import random
 import re
+import sqlite3
 import statistics
 import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import Request, urlopen
+import uuid
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent
@@ -202,6 +204,279 @@ INDIA_NEWS_TAGS = [
 
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
+_DB_LOCK = threading.Lock()
+
+
+def _resolve_db_path():
+    env_db = os.environ.get("DB_PATH", "").strip()
+    if env_db:
+        return Path(env_db)
+    data_dir = os.environ.get("DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir) / "analyser.db"
+    vol = Path("/data")
+    if vol.is_dir() and os.access(str(vol), os.W_OK):
+        return vol / "analyser.db"
+    return TRADER / "analyser.db"
+
+
+def _db_connect():
+    db_path = _resolve_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS watchlist (
+            id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            buy_limit REAL,
+            sell_target REAL,
+            stop_loss REAL,
+            qty INTEGER,
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS stock_notes (
+            id TEXT PRIMARY KEY,
+            symbol TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'Point',
+            title TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            target_price REAL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_stock_notes_symbol ON stock_notes(symbol)")
+    conn.commit()
+    return conn
+
+
+def _opt_float(val):
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+        return None if math.isnan(num) or math.isinf(num) else num
+    except (TypeError, ValueError):
+        return None
+
+
+def _opt_int(val):
+    if val is None or val == "":
+        return None
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_to_watch(row):
+    return {
+        "id": row["id"],
+        "symbol": row["symbol"],
+        "name": row["name"],
+        "buyLimit": row["buy_limit"] if row["buy_limit"] is not None else "",
+        "sellTarget": row["sell_target"] if row["sell_target"] is not None else "",
+        "stopLoss": row["stop_loss"] if row["stop_loss"] is not None else "",
+        "qty": row["qty"] if row["qty"] is not None else "",
+        "notes": row["notes"] or "",
+        "updatedAt": row["updated_at"],
+    }
+
+
+def _row_to_note(row):
+    return {
+        "id": row["id"],
+        "symbol": row["symbol"],
+        "category": row["category"],
+        "title": row["title"],
+        "body": row["body"],
+        "targetPrice": row["target_price"] if row["target_price"] is not None else "",
+        "createdAt": row["created_at"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def db_list_watchlist():
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            rows = conn.execute("SELECT * FROM watchlist ORDER BY updated_at DESC").fetchall()
+            return [_row_to_watch(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def db_upsert_watchlist(payload):
+    items_in = payload.get("items") if isinstance(payload, dict) and isinstance(payload.get("items"), list) else [payload]
+    now_iso = _ist_now().strftime("%Y-%m-%d %H:%M:%S IST")
+    saved_last = None
+
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            for item in items_in:
+                if not isinstance(item, dict):
+                    continue
+                raw_sym = str(item.get("symbol") or "").strip()
+                if not raw_sym:
+                    continue
+                symbol = resolve_indian_symbol(raw_sym)
+                name = str(item.get("name") or symbol).strip() or symbol
+                buy_limit = _opt_float(item.get("buyLimit", item.get("buy_limit")))
+                sell_target = _opt_float(item.get("sellTarget", item.get("sell_target")))
+                stop_loss = _opt_float(item.get("stopLoss", item.get("stop_loss")))
+                qty = _opt_int(item.get("qty"))
+                notes = str(item.get("notes") or "").strip()
+                req_id = str(item.get("id") or "").strip()
+
+                existing = None
+                if req_id:
+                    existing = conn.execute("SELECT * FROM watchlist WHERE id = ?", (req_id,)).fetchone()
+                if existing is None:
+                    existing = conn.execute("SELECT * FROM watchlist WHERE symbol = ?", (symbol,)).fetchone()
+
+                if existing is not None:
+                    item_id = existing["id"]
+                    conn.execute(
+                        """
+                        UPDATE watchlist
+                        SET symbol = ?, name = ?, buy_limit = ?, sell_target = ?, stop_loss = ?, qty = ?, notes = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (symbol, name, buy_limit, sell_target, stop_loss, qty, notes, now_iso, item_id),
+                    )
+                else:
+                    item_id = req_id or uuid.uuid4().hex[:12]
+                    conn.execute(
+                        """
+                        INSERT INTO watchlist (id, symbol, name, buy_limit, sell_target, stop_loss, qty, notes, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (item_id, symbol, name, buy_limit, sell_target, stop_loss, qty, notes, now_iso),
+                    )
+                row = conn.execute("SELECT * FROM watchlist WHERE id = ?", (item_id,)).fetchone()
+                if row:
+                    saved_last = _row_to_watch(row)
+            conn.commit()
+            rows = conn.execute("SELECT * FROM watchlist ORDER BY updated_at DESC").fetchall()
+            return saved_last, [_row_to_watch(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def db_delete_watchlist(item_id):
+    target = str(item_id or "").strip()
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            conn.execute("DELETE FROM watchlist WHERE id = ? OR symbol = ?", (target, target.upper()))
+            conn.commit()
+            rows = conn.execute("SELECT * FROM watchlist ORDER BY updated_at DESC").fetchall()
+            return [_row_to_watch(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def db_list_notes(symbol=""):
+    sym = str(symbol or "").strip().upper()
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            if sym:
+                rows = conn.execute("SELECT * FROM stock_notes WHERE symbol = ? ORDER BY updated_at DESC", (sym,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM stock_notes ORDER BY updated_at DESC").fetchall()
+            return [_row_to_note(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def db_upsert_note(payload):
+    if not isinstance(payload, dict):
+        raise MarketError("Invalid note payload")
+    raw_sym = str(payload.get("symbol") or "").strip()
+    body = str(payload.get("body") or payload.get("point") or "").strip()
+    if not raw_sym:
+        raise MarketError("Symbol is required")
+    if not body:
+        raise MarketError("Note/point text cannot be empty")
+    symbol = resolve_indian_symbol(raw_sym)
+    category = str(payload.get("category") or "Point").strip()[:40] or "Point"
+    title = str(payload.get("title") or "").strip()[:120]
+    target_price = _opt_float(payload.get("targetPrice", payload.get("target_price")))
+    now_iso = _ist_now().strftime("%Y-%m-%d %H:%M:%S IST")
+    req_id = str(payload.get("id") or "").strip()
+
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            existing = conn.execute("SELECT * FROM stock_notes WHERE id = ?", (req_id,)).fetchone() if req_id else None
+            if existing is not None:
+                note_id = existing["id"]
+                conn.execute(
+                    """
+                    UPDATE stock_notes
+                    SET symbol = ?, category = ?, title = ?, body = ?, target_price = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (symbol, category, title, body, target_price, now_iso, note_id),
+                )
+            else:
+                note_id = req_id or uuid.uuid4().hex[:12]
+                conn.execute(
+                    """
+                    INSERT INTO stock_notes (id, symbol, category, title, body, target_price, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (note_id, symbol, category, title, body, target_price, now_iso, now_iso),
+                )
+            conn.commit()
+            saved = _row_to_note(conn.execute("SELECT * FROM stock_notes WHERE id = ?", (note_id,)).fetchone())
+            rows = conn.execute("SELECT * FROM stock_notes WHERE symbol = ? ORDER BY updated_at DESC", (symbol,)).fetchall()
+            return saved, [_row_to_note(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def db_delete_note(note_id, symbol=""):
+    target = str(note_id or "").strip()
+    sym = str(symbol or "").strip().upper()
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            conn.execute("DELETE FROM stock_notes WHERE id = ?", (target,))
+            conn.commit()
+            if sym:
+                rows = conn.execute("SELECT * FROM stock_notes WHERE symbol = ? ORDER BY updated_at DESC", (sym,)).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM stock_notes ORDER BY updated_at DESC").fetchall()
+            return [_row_to_note(r) for r in rows]
+        finally:
+            conn.close()
+
+
+def db_stats():
+    db_path = _resolve_db_path()
+    with _DB_LOCK:
+        conn = _db_connect()
+        try:
+            w_cnt = conn.execute("SELECT COUNT(*) FROM watchlist").fetchone()[0]
+            n_cnt = conn.execute("SELECT COUNT(*) FROM stock_notes").fetchone()[0]
+            return {
+                "engine": "sqlite3",
+                "db_path": str(db_path),
+                "persistent_volume": str(db_path).startswith("/data") or bool(os.environ.get("DATA_DIR")),
+                "watchlist_count": int(w_cnt),
+                "notes_count": int(n_cnt),
+            }
+        finally:
+            conn.close()
 
 
 class MarketError(Exception):
@@ -1448,14 +1723,21 @@ def build_system_status(probe=False):
                 ("Google News India RSS", check_news),
             ]))
 
+    env_label = "Railway" if os.environ.get("RAILWAY_ENVIRONMENT") else ("Render" if os.environ.get("RENDER") else "Local")
+    try:
+        storage_info = db_stats()
+    except Exception as exc:
+        storage_info = {"engine": "sqlite3", "error": str(exc)}
+
     return {
         "status": "ok",
-        "environment": "Render" if os.environ.get("RENDER") else "Local",
+        "environment": env_label,
         "python_version": platform.python_version(),
         "started_ist": SERVER_STARTED_IST,
         "now_ist": _ist_now().strftime("%Y-%m-%d %H:%M:%S IST"),
         "uptime_seconds": uptime_sec,
         "cache_entries": cache_count,
+        "storage": storage_info,
         "market": ist_market_status(),
         "probes": probes,
     }
@@ -1484,7 +1766,7 @@ def fetch_batch_quotes(symbols_raw):
     }
 
 
-def dispatch_request(method, full_path):
+def dispatch_request(method, full_path, body_bytes=b""):
     """Unified request router shared by ThreadingHTTPServer and WSGI (gunicorn)."""
     method_up = (method or "GET").upper()
     is_head = method_up == "HEAD"
@@ -1506,12 +1788,61 @@ def dispatch_request(method, full_path):
         ]
         return status, headers, (b"" if is_head else body)
 
-    if method_up not in ("GET", "HEAD"):
+    def parse_json_body():
+        if not body_bytes:
+            return {}
+        try:
+            return json.loads(body_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise MarketError("Invalid JSON request body")
+
+    if method_up == "OPTIONS":
+        return 204, [], b""
+
+    if method_up not in ("GET", "HEAD", "POST", "DELETE"):
         return json_res(405, {"error": "Method not allowed"})
 
     parsed = urlparse(full_path or "/")
     route = parsed.path.rstrip("/") or "/"
     params = parse_qs(parsed.query)
+
+    if route == "/api/india/watchlist":
+        try:
+            if method_up in ("GET", "HEAD"):
+                return json_res(200, {"items": db_list_watchlist(), "storage": db_stats()})
+            if method_up == "POST":
+                payload = parse_json_body()
+                saved, items = db_upsert_watchlist(payload)
+                return json_res(200, {"item": saved, "items": items, "storage": db_stats()})
+            if method_up == "DELETE":
+                item_id = _first_param(params, "id", "") or _first_param(params, "symbol", "")
+                if not item_id:
+                    return json_res(400, {"error": "Missing id or symbol"})
+                items = db_delete_watchlist(item_id)
+                return json_res(200, {"ok": True, "items": items, "storage": db_stats()})
+        except (MarketError, sqlite3.Error) as exc:
+            return json_res(400, {"error": str(exc)})
+
+    if route == "/api/india/stock-notes":
+        try:
+            sym = _first_param(params, "symbol", "")
+            if method_up in ("GET", "HEAD"):
+                return json_res(200, {"notes": db_list_notes(sym), "storage": db_stats()})
+            if method_up == "POST":
+                payload = parse_json_body()
+                saved, notes = db_upsert_note(payload)
+                return json_res(200, {"note": saved, "notes": notes, "storage": db_stats()})
+            if method_up == "DELETE":
+                note_id = _first_param(params, "id", "")
+                if not note_id:
+                    return json_res(400, {"error": "Missing note id"})
+                notes = db_delete_note(note_id, sym)
+                return json_res(200, {"ok": True, "notes": notes, "storage": db_stats()})
+        except (MarketError, sqlite3.Error) as exc:
+            return json_res(400, {"error": str(exc)})
+
+    if method_up not in ("GET", "HEAD"):
+        return json_res(405, {"error": "Method not allowed for this route"})
 
     if route == "/healthz":
         return json_res(200, {"status": "ok"})
@@ -1604,11 +1935,18 @@ def dispatch_request(method, full_path):
 
 
 def app(environ, start_response):
-    """WSGI entrypoint so Render's default `gunicorn app:app` also works."""
+    """WSGI entrypoint for gunicorn (gthread)."""
     path = environ.get("PATH_INFO", "/")
     qs = environ.get("QUERY_STRING", "")
     full_path = f"{path}?{qs}" if qs else path
-    status, headers, body = dispatch_request(environ.get("REQUEST_METHOD", "GET"), full_path)
+    body_bytes = b""
+    try:
+        length = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        length = 0
+    if length > 0 and length <= 1_048_576 and environ.get("wsgi.input"):
+        body_bytes = environ["wsgi.input"].read(length)
+    status, headers, body = dispatch_request(environ.get("REQUEST_METHOD", "GET"), full_path, body_bytes=body_bytes)
     phrase = HTTPStatus(status).phrase
     start_response(f"{status} {phrase}", headers)
     return [body]
@@ -1616,7 +1954,14 @@ def app(environ, start_response):
 
 class Handler(BaseHTTPRequestHandler):
     def _handle(self):
-        status, headers, body = dispatch_request(self.command, self.path)
+        body_bytes = b""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > 0 and length <= 1_048_576:
+            body_bytes = self.rfile.read(length)
+        status, headers, body = dispatch_request(self.command, self.path, body_bytes=body_bytes)
         self.send_response(status)
         for name, value in headers:
             self.send_header(name, value)
@@ -1630,15 +1975,30 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._handle()
 
+    def do_POST(self):
+        self._handle()
+
+    def do_DELETE(self):
+        self._handle()
+
+    def do_OPTIONS(self):
+        self._handle()
+
     def log_message(self, format, *args):
         print("%s - %s" % (self.address_string(), format % args), flush=True)
+
+
+class AppServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 if __name__ == "__main__":
     port_env = os.environ.get("PORT", "").strip()
     port = int(port_env) if port_env else 8000
-    host = os.environ.get("APP_HOST", "0.0.0.0" if (port_env or os.environ.get("RENDER")) else "127.0.0.1")
-    server = ThreadingHTTPServer((host, port), Handler)
+    host = os.environ.get("APP_HOST", "0.0.0.0" if (port_env or os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT")) else "127.0.0.1")
+    _db_connect().close()
+    server = AppServer((host, port), Handler)
     print(f"Indian Stock & Day Trader Dashboard running at http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
