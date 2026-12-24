@@ -605,23 +605,30 @@ def search_indian_stocks(query):
     live_hits = []
     note = None
     try:
-        data = _yahoo_json(
-            f"/v1/finance/search?q={quote(q)}&quotesCount=15&newsCount=0&region=IN&lang=en-IN",
-            ttl=300,
-        )
-        for item in data.get("quotes") or []:
-            if not _is_indian_quote(item):
-                continue
-            sym = str(item.get("symbol") or "").upper()
-            name = item.get("longname") or item.get("shortname") or sym
-            live_hits.append({
-                "symbol": sym,
-                "name": name,
-                "exchange": _exchange_label(item.get("exchange"), sym),
-                "quote_type": item.get("quoteType") or "EQUITY",
-                "sector": item.get("sectorDisp") or item.get("industryDisp") or "",
-                "source": "yahoo",
-            })
+        queries = [q]
+        q_clean = re.sub(r"(?:\b|\s*)(?:limited|ltd\.?)\s*$", "", q, flags=re.I).strip()
+        if q_clean and q_clean.lower() != q_low and len(q_clean) >= 2:
+            queries.append(q_clean)
+        for qry in queries:
+            data = _yahoo_json(
+                f"/v1/finance/search?q={quote(qry)}&quotesCount=15&newsCount=0&region=IN&lang=en-IN",
+                ttl=300,
+            )
+            for item in data.get("quotes") or []:
+                if not _is_indian_quote(item):
+                    continue
+                sym = str(item.get("symbol") or "").upper()
+                name = item.get("longname") or item.get("shortname") or sym
+                live_hits.append({
+                    "symbol": sym,
+                    "name": name,
+                    "exchange": _exchange_label(item.get("exchange"), sym),
+                    "quote_type": item.get("quoteType") or "EQUITY",
+                    "sector": item.get("sectorDisp") or item.get("industryDisp") or "",
+                    "source": "yahoo",
+                })
+            if live_hits:
+                break
     except MarketError as exc:
         note = f"Live search fallback to local NSE/BSE directory ({exc})"
 
@@ -702,15 +709,19 @@ def _parse_daily_bars(chart_res):
         l = lows[i] if i < len(lows) else None
         c = closes[i] if i < len(closes) else None
         v = vols[i] if i < len(vols) else 0
-        if ts is None or None in (o, h, l, c) or c <= 0 or o <= 0:
+        if ts is None or c is None or c <= 0:
             continue
+        c_f = float(c)
+        o_f = float(o) if (o is not None and o > 0) else c_f
+        h_f = max(float(h) if (h is not None and h > 0) else c_f, o_f, c_f)
+        l_f = min(float(l) if (l is not None and l > 0) else c_f, o_f, c_f)
         day_str = datetime.datetime.fromtimestamp(int(ts), tz=IST).date().isoformat()
         by_day[day_str] = {
             "date": day_str,
-            "o": float(o),
-            "h": float(h),
-            "l": float(l),
-            "c": float(c),
+            "o": o_f,
+            "h": h_f,
+            "l": l_f,
+            "c": c_f,
             "v": float(v or 0),
         }
     return [by_day[d] for d in sorted(by_day)]
@@ -1070,8 +1081,8 @@ def compute_prediction(details, horizon="15d", stop_pct=None, target_pct=None, r
     days_n = horizon_map.get(horizon, 15)
     horizon_key = f"{days_n}d"
 
-    if len(bars) < 25:
-        raise MarketError(f"Not enough daily history for {details['symbol']} ({len(bars)} days)")
+    if len(bars) < 5:
+        raise MarketError(f"Not enough daily history for {details['symbol']} ({len(bars)} days, need at least 5)")
 
     daily_pool = []
     for i in range(1, len(bars)):
@@ -1100,6 +1111,8 @@ def compute_prediction(details, horizon="15d", stop_pct=None, target_pct=None, r
     )
     if fallback_note:
         out["note"] = fallback_note
+    elif len(bars) < 25:
+        out["note"] = f"Limited history ({len(bars)} trading days): forecast cone has higher uncertainty."
     return out
 
 
@@ -1766,6 +1779,49 @@ def fetch_batch_quotes(symbols_raw):
     }
 
 
+def compute_stock_details_with_fallback(raw_sym):
+    primary = resolve_indian_symbol(raw_sym)
+    candidates = [primary]
+    if primary.endswith(".NS"):
+        candidates.append(primary[:-3] + ".BO")
+    elif primary.endswith(".BO"):
+        candidates.append(primary[:-3] + ".NS")
+
+    base = re.sub(r"\.(NS|BO)$", "", primary, flags=re.I)
+    trimmed = re.sub(r"(LIMITED|LTD)$", "", base, flags=re.I).strip()
+    search_terms = [base]
+    if trimmed and trimmed != base:
+        search_terms.append(trimmed)
+
+    last_err = None
+    tried = set()
+    for cand in candidates:
+        if cand in tried:
+            continue
+        tried.add(cand)
+        try:
+            return compute_stock_details(cand)
+        except MarketError as exc:
+            last_err = exc
+
+    for term in search_terms:
+        try:
+            hits = search_indian_stocks(term).get("results") or []
+        except Exception:
+            hits = []
+        for h in hits[:5]:
+            cand = str(h.get("symbol") or "").upper()
+            if not cand or cand in tried:
+                continue
+            tried.add(cand)
+            try:
+                return compute_stock_details(cand)
+            except MarketError as exc:
+                last_err = exc
+
+    raise MarketError(str(last_err or f"No NSE/BSE data found for {raw_sym}"))
+
+
 def dispatch_request(method, full_path, body_bytes=b""):
     """Unified request router shared by ThreadingHTTPServer and WSGI (gunicorn)."""
     method_up = (method or "GET").upper()
@@ -1897,16 +1953,21 @@ def dispatch_request(method, full_path, body_bytes=b""):
         replays = _int_param(params, "replays", 5000)
         seed = _int_param(params, "seed", 19)
         try:
-            symbol = resolve_indian_symbol(raw_sym)
-            details = compute_stock_details(symbol)
-            prediction = compute_prediction(
-                details, horizon=horizon, stop_pct=stop_pct, target_pct=target_pct, replays=replays, seed=seed
-            )
+            details = compute_stock_details_with_fallback(raw_sym)
+            prediction = None
+            prediction_note = None
+            try:
+                prediction = compute_prediction(
+                    details, horizon=horizon, stop_pct=stop_pct, target_pct=target_pct, replays=replays, seed=seed
+                )
+            except MarketError as pred_exc:
+                prediction_note = str(pred_exc)
             news = fetch_india_news(symbol=details["symbol"], name=details["name"])
             clean_details = {k: v for k, v in details.items() if not k.startswith("_")}
             return json_res(200, {
                 "stock": clean_details,
                 "prediction": prediction,
+                "prediction_note": prediction_note,
                 "news": news,
             })
         except MarketError as exc:

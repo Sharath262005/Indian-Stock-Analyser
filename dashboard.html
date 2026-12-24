@@ -1548,6 +1548,11 @@
           ]);
 
           root.appendChild(el("div", { class: "grid grid-main" }, [chartPanel, probPanel]));
+        } else if (stockBundle.prediction_note) {
+          root.appendChild(el("div", { class: "panel" }, [
+            el("h2", { text: "Prediction & Possibilities Graph" }),
+            el("div", { class: "muted small", text: stockBundle.prediction_note }),
+          ]));
         }
 
         // Saved Points & Notes for this stock (Backend SQLite)
