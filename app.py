@@ -1190,6 +1190,129 @@ def _tag_india_news(title, summary):
     return [name for name, rx in INDIA_NEWS_TAGS if re.search(rx, hay, re.I)]
 
 
+NEWS_POS_RX = re.compile(
+    r"\b(?:surge[sd]?|rally|rallies|jump[sd]?|gain[sd]?|soar[sd]?|rise[sd]?|rose|beat[sd]?|"
+    r"profit\s+up|growth|upgrade[sd]?|buy\s+rating|outperform|order\s+win|wins\s+order|"
+    r"bags?\s+order|dividend|buyback|approval|record\s+high|strong\s+q[1-4]|bullish)\b",
+    re.I,
+)
+NEWS_NEG_RX = re.compile(
+    r"\b(?:fall[sd]?|fell|slump[sd]?|drop[sd]?|plunge[sd]?|crash(?:es|ed)?|decline[sd]?|"
+    r"loss(?:es)?|miss(?:es|ed)?|downgrade[sd]?|sell\s+rating|underperform|penalty|fine|"
+    r"probe|raid|fraud|default|weak\s+q[1-4]|bearish|cuts?\s+target)\b",
+    re.I,
+)
+_SENTENCE_SPLIT_RX = re.compile(r"(?<!\bRs)(?<!\bMr)(?<!\bDr)(?<!\bLtd)(?<!\bPvt)(?<!\d)[.!?]\s+")
+
+
+def _extract_article_bullets(title, summary):
+    if not summary:
+        return []
+    title_norm = re.sub(r"\W+", " ", (title or "").lower()).strip()
+    parts = _SENTENCE_SPLIT_RX.split(summary.strip())
+    bullets = []
+    for raw_part in parts:
+        sent = raw_part.strip(" .-\t\n")
+        if len(sent) < 24:
+            continue
+        if re.search(r"^(?:read more|click here|continue reading|subscribe|watch live)\b", sent, re.I):
+            continue
+        sent_norm = re.sub(r"\W+", " ", sent.lower()).strip()
+        if sent_norm == title_norm or (title_norm and title_norm in sent_norm and len(sent_norm) <= len(title_norm) + 12):
+            continue
+        if len(sent) > 210:
+            sent = sent[:207].rstrip() + "..."
+        bullets.append(sent)
+        if len(bullets) >= 2:
+            break
+    return bullets
+
+
+def _build_news_summary(items, topic_label):
+    if not items:
+        return {
+            "sentiment": {"label": "No Data", "pos": 0, "neg": 0, "neutral": 0, "top_tags": []},
+            "summary_bullets": [],
+        }
+
+    pos = neg = neutral = 0
+    tag_counts = {}
+    scored = []
+    for idx, it in enumerate(items):
+        hay = f"{it['title']} {it.get('summary') or ''}"
+        has_pos = bool(NEWS_POS_RX.search(hay))
+        has_neg = bool(NEWS_NEG_RX.search(hay))
+        if has_pos and not has_neg:
+            pos += 1
+        elif has_neg and not has_pos:
+            neg += 1
+        else:
+            neutral += 1
+        for tg in it.get("tags") or []:
+            tag_counts[tg] = tag_counts.get(tg, 0) + 1
+
+        # Rank items with real bullet summaries, market figures, or core tags higher for the summary column
+        score = max(0, 20 - idx)
+        if it.get("bullets"):
+            score += 18
+        if it.get("tags"):
+            score += 8
+        if re.search(r"(?:\u20b9|Rs\.?|%|crore|lakh|Q[1-4]|NSE|BSE|RBI|SEBI)", hay, re.I):
+            score += 10
+        scored.append((score, idx, it))
+
+    if pos > neg + 1:
+        sent_label = "Positive Bias"
+    elif neg > pos + 1:
+        sent_label = "Cautious Bias"
+    elif pos > 0 or neg > 0:
+        sent_label = "Mixed / Balanced"
+    else:
+        sent_label = "Informational / Neutral"
+
+    top_tags = [
+        {"tag": tg, "count": cnt}
+        for tg, cnt in sorted(tag_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    ]
+
+    bullets = []
+    theme_str = ", ".join(f"{t['tag']} ({t['count']})" for t in top_tags[:4])
+    overview_txt = f"Scanned {len(items)} recent India headlines for {topic_label}: {pos} positive, {neg} cautious, {neutral} neutral."
+    if theme_str:
+        overview_txt += f" Key themes: {theme_str}."
+    bullets.append({"tag": "overview", "text": overview_txt, "source": "Feed Summary", "time_ist": ""})
+
+    scored.sort(key=lambda x: (x[0], -x[1]), reverse=True)
+    for _sc, _idx, it in scored:
+        if len(bullets) >= 7:
+            break
+        tag_name = (it.get("tags") or ["news"])[0]
+        b_list = it.get("bullets") or []
+        if b_list:
+            text = f"{it['title']}: {b_list[0]}"
+        else:
+            text = it["title"]
+        if len(text) > 235:
+            text = text[:232].rstrip() + "..."
+        bullets.append({
+            "tag": tag_name,
+            "text": text,
+            "source": it.get("publisher") or "India News",
+            "time_ist": it.get("time_ist") or "",
+        })
+
+    return {
+        "sentiment": {
+            "label": sent_label,
+            "pos": pos,
+            "neg": neg,
+            "neutral": neutral,
+            "top_tags": top_tags,
+        },
+        "summary_bullets": bullets,
+    }
+
+
 def _parse_rss_feed(xml_bytes, default_source="India News"):
     try:
         root = ET.fromstring(xml_bytes)
@@ -1202,8 +1325,14 @@ def _parse_rss_feed(xml_bytes, default_source="India News"):
         if not title:
             continue
         source_el = item.find("source")
-        publisher = (source_el.text or "").strip() if source_el is not None and source_el.text else default_source
-        # Google News often appends " - Publisher" to title
+        publisher = (source_el.text or "").strip() if source_el is not None and source_el.text else ""
+        if not publisher:
+            for child in item:
+                if child.tag.rsplit("}", 1)[-1].lower() == "source" and child.text:
+                    publisher = child.text.strip()
+                    break
+        publisher = publisher or default_source
+
         clean_title = title
         if publisher and clean_title.endswith(f" - {publisher}"):
             clean_title = clean_title[: -len(f" - {publisher}")].strip()
@@ -1211,20 +1340,23 @@ def _parse_rss_feed(xml_bytes, default_source="India News"):
         summary = _clean_html(item.findtext("description"))
         if summary == title or summary.startswith(clean_title):
             summary = ""
+        tags = _tag_india_news(clean_title, summary)
+        bullets = _extract_article_bullets(clean_title, summary)
         out.append({
             "title": clean_title,
             "link": link,
             "publisher": publisher,
             "time_ist": pub_dt.strftime("%d %b %Y, %H:%M IST") if pub_dt else "Recent",
             "_ts": pub_dt.timestamp() if pub_dt else 0.0,
-            "summary": summary[:240],
-            "tags": _tag_india_news(clean_title, summary),
+            "summary": summary[:420],
+            "bullets": bullets,
+            "tags": tags,
         })
     return out
 
 
 def fetch_india_news(query="", symbol="", name=""):
-    cache_key = f"news:{query}:{symbol}:{name}"
+    cache_key = f"news:v2:{query}:{symbol}:{name}"
     cached = _cache_get(cache_key, 120)
     if cached is not None:
         return cached
@@ -1234,46 +1366,67 @@ def fetch_india_news(query="", symbol="", name=""):
 
     if query.strip():
         g_query = f"({query.strip()}) (India OR NSE OR BSE OR stock market)"
+        b_query = f"{query.strip()} India stock market NSE BSE"
     elif symbol or name:
         clean_name = re.sub(r"\b(Limited|Ltd\.?|Corporation|Corp\.?|India)\b", "", name or "", flags=re.I).strip()
         base = (symbol or "").lstrip("^").split(".")[0]
         terms = [f'"{clean_name}"' if clean_name else "", f'"{base}"' if base else ""]
         terms = [t for t in terms if t]
         g_query = f"({' OR '.join(terms)}) (NSE OR BSE OR stock OR share OR India) when:14d"
+        b_query = f"{clean_name or base} {base} share price NSE BSE India news"
     else:
         g_query = '(NSE OR BSE OR "Nifty 50" OR Sensex OR SEBI OR RBI) "Indian stock market" OR stocks when:7d'
+        b_query = "Indian stock market Nifty Sensex NSE BSE news today"
 
-    g_url = f"https://news.google.com/rss/search?q={quote(g_query)}&hl=en-IN&gl=IN&ceid=IN:en"
-    try:
-        g_xml = _http_get(g_url, timeout=12, accept="application/rss+xml, application/xml, text/xml")
-        items.extend(_parse_rss_feed(g_xml, "Google News India"))
-    except MarketError as exc:
-        notes.append(f"Google News India RSS unavailable: {exc}")
-
+    feeds = [
+        ("Google News India", f"https://news.google.com/rss/search?q={quote(g_query)}&hl=en-IN&gl=IN&ceid=IN:en"),
+        ("Bing News India", f"https://www.bing.com/news/search?q={quote(b_query)}&format=rss&mkt=en-IN&setlang=en"),
+    ]
     if symbol:
-        y_url = f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={quote(symbol.upper(), safe='^')}&region=IN&lang=en-IN"
+        feeds.append((
+            "Yahoo Finance India",
+            f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={quote(symbol.upper(), safe='^')}&region=IN&lang=en-IN",
+        ))
+
+    def pull_feed(label_url):
+        label, url = label_url
         try:
-            y_xml = _http_get(y_url, timeout=12, accept="application/rss+xml, application/xml, text/xml")
-            items.extend(_parse_rss_feed(y_xml, "Yahoo Finance India"))
+            xml_bytes = _http_get(url, timeout=8, accept="application/rss+xml, application/xml, text/xml")
+            return _parse_rss_feed(xml_bytes, label), None
         except MarketError as exc:
-            notes.append(f"Yahoo Finance RSS note: {exc}")
+            return [], f"{label} RSS note: {exc}"
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for parsed_list, err in pool.map(pull_feed, feeds):
+            items.extend(parsed_list)
+            if err:
+                notes.append(err)
+
+    by_key = {}
+    for it in sorted(items, key=lambda x: (x["_ts"], len(x.get("summary") or "")), reverse=True):
+        key = re.sub(r"\W+", " ", it["title"].lower()).strip()
+        if not key:
+            continue
+        prev = by_key.get(key)
+        if prev is None or len(it.get("summary") or "") > len(prev.get("summary") or ""):
+            by_key[key] = it
 
     deduped = []
-    seen = set()
-    for it in sorted(items, key=lambda x: x["_ts"], reverse=True):
-        key = re.sub(r"\W+", " ", it["title"].lower()).strip()
-        if not key or key in seen:
-            continue
-        seen.add(key)
+    for it in sorted(by_key.values(), key=lambda x: x["_ts"], reverse=True)[:25]:
         row = dict(it)
         row.pop("_ts", None)
         deduped.append(row)
 
+    topic_label = query or name or symbol or "Indian Stock Market"
+    digest = _build_news_summary(deduped, topic_label)
+
     result = {
         "region": "IN",
         "checked_ist": _ist_now().strftime("%Y-%m-%d %H:%M IST"),
-        "query": query or name or symbol or "Indian Stock Market",
-        "items": deduped[:25],
+        "query": topic_label,
+        "sentiment": digest["sentiment"],
+        "summary_bullets": digest["summary_bullets"],
+        "items": deduped,
         "notes": notes,
     }
     _cache_set(cache_key, result)

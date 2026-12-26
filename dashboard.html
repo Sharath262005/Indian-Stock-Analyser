@@ -808,6 +808,45 @@
       overflow-wrap: anywhere;
     }
 
+    .news-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .news-split > * {
+      min-width: 0;
+    }
+
+    .news-summary-box {
+      border: 1px solid var(--line);
+      background: var(--bg-elev);
+      border-radius: 12px;
+      padding: 14px;
+      min-width: 0;
+    }
+
+    .bullet-list {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      display: grid;
+      gap: 9px;
+    }
+
+    .bullet-list li {
+      line-height: 1.48;
+    }
+
+    .article-bullets {
+      margin: 7px 0 0;
+      padding-left: 16px;
+      display: grid;
+      gap: 4px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
     .tag-row {
       display: flex;
       gap: 6px;
@@ -871,7 +910,8 @@
 
       .grid-main,
       .grid-3,
-      .grid-2 {
+      .grid-2,
+      .news-split {
         grid-template-columns: 1fr;
       }
 
@@ -1822,32 +1862,59 @@
 
       function renderNewsBlock(newsObj, title) {
         const items = newsObj?.items || [];
+        const bullets = newsObj?.summary_bullets || [];
+        const sent = newsObj?.sentiment || {};
+        const sentCls = sent.label === "Positive Bias" ? "badge ok" : sent.label === "Cautious Bias" ? "badge bad" : "badge info";
+
         const panel = el("div", { class: "panel" }, [
           el("div", { class: "row mb-12" }, [
             el("h2", { style: "margin:0", text: title || `India News: ${newsObj?.query || "Market"}` }),
-            el("span", { class: "badge india", text: `${items.length} stories · ${newsObj?.checked_ist || ""}` }),
+            el("div", { class: "controls" }, [
+              sent.label ? el("span", { class: sentCls, text: sent.label }) : null,
+              el("span", { class: "badge india", text: `${items.length} stories · ${newsObj?.checked_ist || ""}` }),
+            ]),
           ]),
         ]);
 
         if (!items.length) {
           panel.appendChild(el("div", { class: "muted", text: "No recent India RSS headlines matched right now." }));
         } else {
-          panel.appendChild(el("div", { class: "grid grid-2" }, items.map(it => {
+          const summaryCol = el("div", { class: "news-summary-box" }, [
+            el("div", { class: "row" }, [
+              el("h3", { style: "margin:0", text: "News Summary (Bullet Points)" }),
+              sent.top_tags?.length ? el("span", { class: "muted small", text: `${sent.pos || 0}+ / ${sent.neg || 0}-` }) : null,
+            ]),
+            sent.top_tags?.length ? el("div", { class: "tag-row" }, sent.top_tags.map(t => el("span", { class: "tag blue", text: `${t.tag} (${t.count})` }))) : null,
+            bullets.length
+              ? el("ul", { class: "bullet-list" }, bullets.map(b => el("li", {}, [
+                  b.tag && b.tag !== "overview" ? el("span", { class: "tag", style: "margin-right:6px", text: b.tag }) : null,
+                  el("span", { text: b.text }),
+                  b.source && b.tag !== "overview" ? el("span", { class: "muted small", text: ` (${b.source}${b.time_ist ? ", " + b.time_ist : ""})` }) : null,
+                ])))
+              : el("div", { class: "muted small mt-8", text: "Summary bullets unavailable for these items." }),
+          ]);
+
+          const articlesCol = el("div", { class: "grid" }, items.map(it => {
             const href = safeHref(it.link);
+            const artBullets = it.bullets || [];
             return el("div", { class: "news-item" }, [
               el("div", { class: "row" }, [
                 el("div", {}, [
                   href ? el("a", { href, target: "_blank", rel: "noopener noreferrer", text: it.title }) : el("strong", { text: it.title }),
                 ]),
               ]),
-              it.summary ? el("div", { class: "muted small mt-8", text: it.summary }) : null,
+              artBullets.length
+                ? el("ul", { class: "article-bullets" }, artBullets.map(pt => el("li", { text: pt })))
+                : (it.summary ? el("div", { class: "muted small mt-8", text: it.summary }) : null),
               el("div", { class: "tag-row" }, [
                 el("span", { class: "tag", text: it.publisher || "India News" }),
                 el("span", { class: "tag", text: it.time_ist || "" }),
                 ...(it.tags || []).map(t => el("span", { class: "tag blue", text: t })),
               ]),
             ]);
-          })));
+          }));
+
+          panel.appendChild(el("div", { class: "news-split" }, [summaryCol, articlesCol]));
         }
         if (newsObj?.notes?.length) {
           panel.appendChild(el("div", { class: "warn-text small mt-12", text: newsObj.notes.join(" · ") }));
