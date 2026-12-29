@@ -27,6 +27,34 @@ ROOT = Path(__file__).resolve().parent
 TRADER = ROOT / "trader"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+NSE_HOLIDAYS = {
+    "2026-01-15": "Municipal Corporation Election - Maharashtra",
+    "2026-01-26": "Republic Day",
+    "2026-03-03": "Holi",
+    "2026-03-26": "Shri Ram Navami",
+    "2026-03-31": "Shri Mahavir Jayanti",
+    "2026-04-03": "Good Friday",
+    "2026-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2026-05-01": "Maharashtra Day",
+    "2026-05-28": "Bakri Id",
+    "2026-06-26": "Muharram",
+    "2026-09-14": "Ganesh Chaturthi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra",
+    "2026-11-10": "Diwali-Balipratipada",
+    "2026-11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
+    "2026-12-25": "Christmas",
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-10-29": "Diwali Laxmi Pujan (regular session closed; special Muhurat session)",
+}
 HOSTS = ("query2", "query1")
 SERVER_STARTED_TS = time.time()
 SERVER_STARTED_IST = datetime.datetime.now(tz=IST).strftime("%Y-%m-%d %H:%M:%S IST")
@@ -528,9 +556,12 @@ def ist_market_status(now_ist=None):
     open_m = 9 * 60 + 15
     close_m = 15 * 60 + 30
     is_weekday = wd < 5
-    is_open = is_weekday and (open_m <= mins < close_m)
+    holiday = NSE_HOLIDAYS.get(now_ist.date().isoformat()) if is_weekday else None
+    is_open = is_weekday and not holiday and (open_m <= mins < close_m)
     if not is_weekday:
         reason = "Weekend (NSE/BSE closed)"
+    elif holiday:
+        reason = f"NSE holiday: {holiday}"
     elif mins < open_m:
         reason = "Pre-open / before 09:15 IST"
     elif mins >= close_m:
@@ -542,6 +573,8 @@ def ist_market_status(now_ist=None):
         "now_ist": now_ist.strftime("%Y-%m-%d %H:%M IST"),
         "hours": "09:15 - 15:30 IST",
         "reason": reason,
+        "holiday": holiday,
+        "calendar_known": now_ist.year in (2026, 2027),
     }
 
 
@@ -921,7 +954,7 @@ def _next_trading_dates(start_date, n):
     cur = start_date
     while len(out) < n:
         cur += datetime.timedelta(days=1)
-        if cur.weekday() < 5:
+        if cur.weekday() < 5 and cur.isoformat() not in NSE_HOLIDAYS:
             out.append(cur.isoformat())
     return out
 

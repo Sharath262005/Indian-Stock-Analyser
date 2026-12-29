@@ -27,21 +27,30 @@ user what happened and when it is time to be flat.
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" clock                          # NYSE open or closed, next open
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --from-plan                # stop, target, flat by close from trader/plan.json
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" clock                              # NSE open or closed, next open (defaults to India IST)
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --from-plan                    # stop, target, flat by close (15:15 IST default)
 python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --opening-bell
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol TSLA --stop 358.32
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol TSLA --target 370.04
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --at 15:55 --label "flat by close" --before-close
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol KO --pct 3
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" check                          # exit 0 = something rang
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" quote TSLA --write             # -> trader/prices.json
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" quote --holdings --write       # portfolio + plan tickers
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol RELIANCE.NS --stop 1296.50
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol RELIANCE.NS --target 1322.00
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --at 15:15 --label "flat by close"
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" add --symbol TCS.NS --pct 3
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" check                              # exit 0 = something rang
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" quote RELIANCE.NS --write          # -> trader/prices.json
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" quote --holdings --write           # portfolio + plan tickers
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" clock --market us --now "2026-10-19 10:15"
 python3 "${CLAUDE_SKILL_DIR}/alerts.py" list
-python3 "${CLAUDE_SKILL_DIR}/alerts.py" reset tsla-plan-stop
+python3 "${CLAUDE_SKILL_DIR}/alerts.py" reset reliance.ns-plan-stop
 ```
 
-`--now "2026-10-19 15:55"` pins the clock (New York time); `--offline DIR`
+Default market is India (`--market in`: NSE/BSE `09:15-15:30 IST`, 2026-2027
+NSE holidays, `flat_by: "15:15"`, INR `₹`, `.NS`/`.BO`/`^`/`&` preserved,
+Yahoo quotes only; Stooq rejects Indian tickers). When `--market` is omitted,
+`add --from-plan` inherits `"market"` from `trader/plan.json` (ignoring the
+shipped default US `trader/config.json` in India mode) and `check` inherits
+`"market"` from `trader/alerts.json`. Pass `--market us` for original NYSE/ET
+hours, early closes, Stooq, and USD formatting.
+
+`--now "2026-10-19 15:15"` pins the clock (market local time); `--offline DIR`
 reads saved quote files instead of the network.
 
 ## What it reads and writes
@@ -74,7 +83,7 @@ close, so "flat by close" at 15:55 rings at 12:55 on those days.
 - `yahoo` (default): `query2.finance.yahoo.com/v8/finance/chart/<TICKER>`, an
   unofficial free JSON endpoint, one request per ticker, half a second apart.
   On a 429 it waits and tries once more; on a 429 or a 5xx after that it
-  tries `query1`. It identifies itself as `day-trader-skill/2.0`.
+  tries `query1`. It identifies itself as `Indian-Stock-Analyser/1.0`.
 - `stooq`: `stooq.com/q/l/?s=tsla.us&f=sd2t2ohlcv&h&e=csv`, Stooq's free CSV.
   It answered 404 on 2026-10-13; the parser stays for when it is back.
 - Free quotes are unofficial, delayed and can lag. They are fine for alerts

@@ -39,8 +39,12 @@ class Repo(unittest.TestCase):
         self.assertEqual(found, sorted(SKILLS))
 
     def test_root_matches_the_reel(self):
-        root = sorted(d for d in os.listdir(ROOT) if not d.startswith(".git"))
-        self.assertEqual(root, sorted([".claude-plugin", "LICENSE", "README.md", "tests"] + SKILLS))
+        root = {d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__"}
+        required = {".claude-plugin", "LICENSE", "Procfile", "README.md", "app.py",
+                    "dashboard.html", "render.yaml", "requirements.txt", "tests"} | set(SKILLS)
+        allowed = required | {"trader"}
+        self.assertTrue(required.issubset(root), sorted(required - root))
+        self.assertTrue(root.issubset(allowed), sorted(root - allowed))
 
     def test_frontmatter_name_and_description(self):
         for s in SKILLS:
@@ -71,12 +75,13 @@ class Repo(unittest.TestCase):
     def test_readme_carries_the_reel_copy(self):
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = " ".join(fh.read().split())
-        self.assertTrue(readme.startswith("# The Day Trader skill"))
-        for line in (ABOUT,
-                     "https://github.com/Jakeschincariol/day-trader-skill install skill",
-                     "/plugin marketplace add Jakeschincariol/day-trader-skill",
-                     "/plugin install day-trader-skill@day-trader-skill",
-                     "## Fine print"):
+        self.assertTrue(readme.startswith("# Indian Stock Analyser"))
+        for line in (
+                "An AI-powered Indian stock market analysis toolkit for NSE and BSE, built with Claude skills and Python.",
+                "https://github.com/Jakeschincariol/day-trader-skill",
+                "https://github.com/Sharath262005/Indian-Stock-Analyser",
+                "## Credits and Attribution",
+                "## Financial Risk Disclaimer"):
             self.assertIn(line, readme)
         for s in SKILLS:
             self.assertIn("/" + s, readme, s)

@@ -25,6 +25,8 @@ D = datetime.date
 
 def run(argv):
     out, err = io.StringIO(), io.StringIO()
+    if argv and "--market" not in argv:
+        argv = [argv[0], "--market", "us"] + list(argv[1:])
     with redirect_stdout(out), redirect_stderr(err):
         code = scan.main(argv)
     return code, out.getvalue(), err.getvalue()
@@ -551,7 +553,7 @@ class Cli(unittest.TestCase):
             return json.dumps(bundle[path.split("/chart/")[1].split("?")[0].replace("-", ".")])
         old_get, old_sleep, real_now = scan.yahoo_get, scan.SLEEP, scan.parse_now
         scan.yahoo_get, scan.SLEEP = get, (lambda s: None)
-        scan.parse_now = lambda text: real_now(text or "2026-10-19 10:20")  # the machine clock, pinned
+        scan.parse_now = lambda text, market="us": real_now(text or "2026-10-19 10:20", market)  # the machine clock, pinned
         uni = os.path.join(self.d, "u.txt")
         with open(uni, "w") as fh:
             fh.write("\n".join(sorted(bundle)) + "\n")

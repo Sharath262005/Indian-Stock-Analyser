@@ -149,14 +149,14 @@ class Cli(unittest.TestCase):
             json.dump(doc, fh)
 
     def plan(self, *args):
-        return run(exitp, ["plan", "--now", "2026-10-19 10:16"] + list(args))
+        return run(exitp, ["plan", "--market", "us", "--now", "2026-10-19 10:16"] + list(args))
 
     def read_plan(self):
         with open(os.path.join("trader", "plan.json")) as fh:
             return json.load(fh)
 
     def test_entry_to_plan_end_to_end(self):
-        code, _, _ = run(entry, ["check", "TSLA", "--offline", TSLA, "--now", "2026-10-19 10:15", "--write"])
+        code, _, _ = run(entry, ["check", "TSLA", "--market", "us", "--offline", TSLA, "--now", "2026-10-19 10:15", "--write"])
         self.assertEqual(code, 0)
         code, text, err = self.plan("--stop", "or-mid", "--target", "1R", "--write")
         self.assertEqual(code, 0, err)
@@ -248,11 +248,11 @@ class Cli(unittest.TestCase):
 
         half = dict(REEL_ENTRY, date="2026-11-27")
         self.write(os.path.join("trader", "entry.json"), half)
-        code, text, _ = run(exitp, ["plan", "--now", "2026-11-27 10:16"])
+        code, text, _ = run(exitp, ["plan", "--market", "us", "--now", "2026-11-27 10:16"])
         self.assertEqual(code, 0)
         self.assertIn("Flat by       12:55 ET", text)
         self.assertIn("early close", text)
-        code, _, err = run(exitp, ["plan", "--now", "2026-11-27 10:16", "--flat-by", "14:00"])
+        code, _, err = run(exitp, ["plan", "--market", "us", "--now", "2026-11-27 10:16", "--flat-by", "14:00"])
         self.assertEqual(code, 1)
         self.assertIn("after the 1:00 PM close", err)
 

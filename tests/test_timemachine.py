@@ -469,8 +469,8 @@ class Network(unittest.TestCase):
         self.assertEqual(tm.chart_url("tsla"),
                          "https://query2.finance.yahoo.com/v8/finance/chart/TSLA?range=60d&interval=5m")
         self.assertIn("/chart/BRK-B?", tm.chart_url("brk.b", "query1"))
-        self.assertEqual(tm.UA, "Mozilla/5.0 (compatible; day-trader-skill/2.0; "
-                                "+https://github.com/Jakeschincariol/day-trader-skill)")
+        self.assertEqual(tm.UA, "Mozilla/5.0 (compatible; Indian-Stock-Analyser/1.0; "
+                                "+https://github.com/Sharath262005/Indian-Stock-Analyser)")
 
     def test_429_waits_retries_then_falls_back_to_query1(self):
         self.answer([429, 429, 200])
@@ -507,7 +507,7 @@ class Network(unittest.TestCase):
             p = os.path.join(d, "plan.json")
             with open(p, "w") as fh:
                 json.dump(PLAN, fh)
-            code, text, _ = run(["run", "--plan", p, "--now", NOW, "--replays", "300"])
+            code, text, _ = run(["run", "--market", "us", "--plan", p, "--now", NOW, "--replays", "300"])
             self.assertEqual(code, 0)
             self.assertEqual(self.calls, ["query2"])
         finally:
@@ -527,7 +527,7 @@ class Cli(unittest.TestCase):
         shutil.rmtree(self.d)
 
     def test_run_with_the_plan_end_to_end(self):
-        code, text, err = run(["run", "--plan", self.plan, "--offline", TSLA, "--now", NOW, "--write", self.out])
+        code, text, err = run(["run", "--market", "us", "--plan", self.plan, "--offline", TSLA, "--now", NOW, "--write", self.out])
         self.assertEqual(code, 0, err)
         self.assertIn("target first   29.4 %", text)
         self.assertIn("Close to a coin flip: target first 29.4 % vs stop first 25.5 %.", text)
@@ -544,7 +544,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(doc["plan"]["from"], self.plan)
 
     def test_json_output(self):
-        code, text, _ = run(["run", "--plan", self.plan, "--offline", TSLA, "--now", NOW, "--json"])
+        code, text, _ = run(["run", "--market", "us", "--plan", self.plan, "--offline", TSLA, "--now", NOW, "--json"])
         self.assertEqual(code, 0)
         doc = json.loads(text)
         self.assertEqual(doc["mc"]["p_stop"], 0.2548)
@@ -553,7 +553,7 @@ class Cli(unittest.TestCase):
         self.assertFalse(os.path.exists(self.out))
 
     def test_the_plan_as_flags_matches_the_file(self):
-        code, text, err = run(["run", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
+        code, text, err = run(["run", "--market", "us", "--symbol", "tsla", "--date", "2026-10-19", "--entry", "364.18",
                                "--stop", "358.32", "--target", "370.04", "--entry-time", "10:15 AM",
                                "--offline", TSLA, "--now", NOW, "--json"])
         self.assertEqual(code, 0, err)
@@ -561,7 +561,7 @@ class Cli(unittest.TestCase):
         self.assertEqual((doc["mc"]["p_target"], doc["mc"]["p_green"]), (0.2938, 0.5168))
         self.assertEqual(doc["plan"]["stop_rule"], "or_mid")
         self.assertEqual((doc["history"]["target"], doc["history"]["stop"], doc["history"]["avg_R"]), (13, 15, -0.062))
-        code, _, err = run(["run", "--symbol", "TSLA", "--entry", "364.18", "--offline", TSLA])
+        code, _, err = run(["run", "--market", "us", "--symbol", "TSLA", "--entry", "364.18", "--offline", TSLA])
         self.assertEqual(code, 1)
         self.assertIn("--stop", err)
 
@@ -570,7 +570,7 @@ class Cli(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(self.d)
         try:
-            code, text, err = run(["run", "--offline", ".", "--now", NOW, "--replays", "500", "--write"])
+            code, text, err = run(["run", "--market", "us", "--offline", ".", "--now", NOW, "--replays", "500", "--write"])
             self.assertEqual(code, 0, err)
             self.assertTrue(os.path.exists(os.path.join("trader", "timemachine.json")))
             code, text, err = run(["chart", "--from"])
@@ -582,9 +582,9 @@ class Cli(unittest.TestCase):
             os.chdir(cwd)
 
     def test_errors_are_one_plain_line(self):
-        for argv in (["run", "--plan", os.path.join(self.d, "nope.json")],
-                     ["run", "--plan", self.plan, "--offline", os.path.join(self.d, "missing.json.gz")],
-                     ["run", "--plan", self.plan, "--offline", TSLA, "--until", "9:00"],
+        for argv in (["run", "--market", "us", "--plan", os.path.join(self.d, "nope.json")],
+                     ["run", "--market", "us", "--plan", self.plan, "--offline", os.path.join(self.d, "missing.json.gz")],
+                     ["run", "--market", "us", "--plan", self.plan, "--offline", TSLA, "--until", "9:00"],
                      ["chart", "--from", os.path.join(self.d, "nope.json")]):
             code, text, err = run(argv)
             self.assertEqual(code, 1, argv)
@@ -594,7 +594,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(run([])[0], 1)
 
     def test_chart(self):
-        run(["run", "--plan", self.plan, "--offline", TSLA, "--now", NOW, "--write", self.out])
+        run(["run", "--market", "us", "--plan", self.plan, "--offline", TSLA, "--now", NOW, "--write", self.out])
         code, text, _ = run(["chart", "--from", self.out])
         self.assertEqual(code, 0)
         lines = text.splitlines()
@@ -606,7 +606,7 @@ class Cli(unittest.TestCase):
         self.assertIn("4:00", text)
         self.assertEqual(lines[-2:], ["Close to a coin flip: target first 29.4 % vs stop first 25.5 %.",
                                       "45.1 % of the replays hit neither by 4:00 PM; the price at 4:00 PM decides those."])
-        code, again, _ = run(["chart", "--plan", self.plan, "--offline", TSLA, "--now", NOW])
+        code, again, _ = run(["chart", "--market", "us", "--plan", self.plan, "--offline", TSLA, "--now", NOW])
         self.assertEqual(again, text)
 
 

@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """Time Machine for trader-timemachine. Standard library only.
 
-Replays a planned day trade before you risk a dollar: 10,000 simulated runs of
+Replays a planned day trade before you risk money: 10,000 simulated runs of
 the rest of the session from your entry, plus the same rule on every past
 session in the data.
 
+Default market is India (`--market in`: NSE/BSE, 75 five-minute bars from
+09:15 to 15:30 IST, INR). Pass `--market us` for the original US/NYSE/ET
+behavior (78 five-minute bars, 09:30-16:00 ET). When `--market` is omitted,
+`run` inherits `"market"` from `trader/plan.json` and `chart --from` inherits
+it from `trader/timemachine.json`.
+
     python3 timemachine.py run                          # trader/plan.json, 10,000 replays, seed 19
     python3 timemachine.py run --write                  # also save trader/timemachine.json
-    python3 timemachine.py run --until 15:55            # stop each replay at your flat-by time
+    python3 timemachine.py run --until 15:15            # stop each replay at India default flat-by
     python3 timemachine.py run --seed 7 --replays 20000 --json
-    python3 timemachine.py run --symbol TSLA --date 2026-10-19 --entry 364.18 \\
+    python3 timemachine.py run --symbol RELIANCE.NS --date 2026-10-19 --entry 1305 \\
+        --stop 1296.50 --target 1313.50 --entry-time "9:35 AM"
+    python3 timemachine.py run --market us --symbol TSLA --date 2026-10-19 --entry 364.18 \\
         --stop 358.32 --target 370.04 --entry-time "10:15 AM"
     python3 timemachine.py chart                        # ASCII fan chart of the replays
     python3 timemachine.py chart --from trader/timemachine.json
@@ -78,14 +86,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
+DEFAULT_MARKET = "in"
+UA = "Mozilla/5.0 (compatible; Indian-Stock-Analyser/1.0; +https://github.com/Sharath262005/Indian-Stock-Analyser)"
 PAUSE = 0.5          # seconds between requests: be polite to free endpoints
 BACKOFF = 5.0        # seconds to wait once after a 429
 HOSTS = ("query2", "query1")
 INTERVAL = 300       # 5-minute bars, in seconds
-SESSION_BARS = 78    # 9:30 to 16:00 in 5-minute bars
+SESSION_BARS = 78    # US: 9:30 to 16:00 in 5-minute bars
 OPEN_MIN = 9 * 60 + 30
 CLOSE_MIN = 16 * 60
+INDIA_SESSION_BARS = 75  # India (NSE/BSE): 9:15 to 15:30 in 5-minute bars
+INDIA_MIN_SESSION_BARS = 73  # Yahoo's free NSE feed often omits 15:20-15:30 IST closing bars
+INDIA_OPEN_MIN = 9 * 60 + 15
+INDIA_CLOSE_MIN = 15 * 60 + 30
+IST_DELTA = datetime.timedelta(hours=5, minutes=30)
 MIN_SESSIONS = 20
 SAMPLE_PATHS = 160
 BAND_PATHS = 2000
@@ -139,17 +153,51 @@ def eastern_to_utc(local):
     return local + datetime.timedelta(hours=5)
 
 
-def parse_now(text):
-    """ISO time -> naive UTC. A time without an offset is taken as New York time."""
+def to_ist(utc):
+    return utc.replace(tzinfo=None) + IST_DELTA
+
+
+def ist_to_utc(local):
+    return local.replace(tzinfo=None) - IST_DELTA
+
+
+def to_market_time(utc, market="us"):
+    return to_ist(utc) if market == "in" else to_eastern(utc)
+
+
+def market_to_utc(local, market="us"):
+    return ist_to_utc(local) if market == "in" else eastern_to_utc(local)
+
+
+def tz_label(market="us"):
+    return "IST" if market == "in" else "ET"
+
+
+def zone_name(market="us"):
+    return "India time" if market == "in" else "New York time"
+
+
+def session_spec(market="us"):
+    if market == "in":
+        return INDIA_OPEN_MIN, INDIA_CLOSE_MIN, INDIA_SESSION_BARS
+    return OPEN_MIN, CLOSE_MIN, SESSION_BARS
+
+
+def parse_now(text, market="us"):
+    """ISO time -> naive UTC. A time without an offset is taken as market local time."""
     if not text:
         return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
-    t = text.strip().replace("Z", "+00:00")
+    t = text.strip()
+    if t.upper().endswith(" IST") or t.upper().endswith(" ET"):
+        t = t.rsplit(" ", 1)[0].strip()
+    t = t.replace("Z", "+00:00")
     try:
         dt = datetime.datetime.fromisoformat(t)
     except ValueError:
-        raise TMError("--now wants a time like \"2026-10-19 10:15\" (New York) or ...Z (UTC)")
+        sample = "2026-10-19 09:35" if market == "in" else "2026-10-19 10:15"
+        raise TMError('--now wants a time like "%s" (%s) or ...Z (UTC)' % (sample, zone_name(market)))
     if dt.tzinfo is None:
-        return eastern_to_utc(dt)
+        return market_to_utc(dt, market)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
@@ -157,11 +205,12 @@ def utc_of(ts):
     return EPOCH + datetime.timedelta(seconds=int(ts))
 
 
-def parse_clock(text, what):
-    """'10:15 AM', '10:15am', '15:55' or '3:55' (a bare 1 to 8 o'clock means p.m.) -> minutes after midnight."""
+def parse_clock(text, what, market="us"):
+    """'10:15 AM', '10:15am', '15:15' or '3:15' (a bare 1 to 8 o'clock means p.m.) -> minutes after midnight."""
     m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*(?:([AaPp])\.?\s*[Mm]\.?)?\s*$", str(text or ""))
     if not m:
-        raise TMError("%s wants a New York time like 10:15 AM or 15:55, not %r" % (what, text))
+        sample = "9:35 AM or 15:15" if market == "in" else "10:15 AM or 15:55"
+        raise TMError("%s wants a %s like %s, not %r" % (what, zone_name(market), sample, text))
     h, mi, ap = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
     if mi > 59 or h > 23 or (ap and not 1 <= h <= 12):
         raise TMError("%s %r is not a clock time" % (what, text))
@@ -185,9 +234,21 @@ def clock24(minutes):
 
 # ---------------------------------------------------------------- data
 
+def is_indian_symbol(sym):
+    s = (sym or "").strip().upper()
+    return s.endswith((".NS", ".BO")) or s.startswith("^")
+
+
+def yahoo_symbol(sym):
+    s = (sym or "").strip().upper()
+    if is_indian_symbol(s):
+        return s
+    return s.replace(".", "-")
+
+
 def chart_url(sym, host="query2"):
     return "https://%s.finance.yahoo.com/v8/finance/chart/%s?range=60d&interval=5m" % (
-        host, urllib.parse.quote(sym.upper().replace(".", "-")))
+        host, urllib.parse.quote(yahoo_symbol(sym), safe="^."))
 
 
 def _sleep(seconds):
@@ -236,13 +297,21 @@ def fetch_chart(sym):
 
 def read_offline(path, sym):
     """A saved Yahoo chart file (.json or .json.gz), or a folder holding <SYM>-60d5m.json(.gz)."""
+    raw_sym = sym.upper()
+    ysym = yahoo_symbol(raw_sym)
     if os.path.isdir(path):
-        for name in ("%s-60d5m.json" % sym.upper(), "%s-60d5m.json.gz" % sym.upper()):
+        candidates = (
+            "%s-60d5m.json" % raw_sym,
+            "%s-60d5m.json.gz" % raw_sym,
+            "%s-60d5m.json" % ysym,
+            "%s-60d5m.json.gz" % ysym,
+        )
+        for name in candidates:
             if os.path.exists(os.path.join(path, name)):
                 path = os.path.join(path, name)
                 break
         else:
-            raise TMError("no %s-60d5m.json(.gz) in %s" % (sym.upper(), path))
+            raise TMError("no %s-60d5m.json(.gz) in %s" % (raw_sym, path))
     if not os.path.exists(path):
         raise TMError("no offline chart file %s" % path)
     opener = gzip.open if path.endswith(".gz") else open
@@ -268,12 +337,13 @@ def chart_result(text, sym):
     return res[0]
 
 
-def parse_bars(result, now_utc):
+def parse_bars(result, now_utc, market="us"):
     """Yahoo chart result -> (meta, bars, dropped). Regular-session 5-min bars only,
     oldest first. Dropped: bars with a missing price, bars off the 5-minute grid
     (the live tick, e.g. 10:49:45), bars not complete yet (now < start + 5 min,
     where now is the earlier of --now and the data's own regularMarketTime), and
-    bars outside 9:30 to 16:00 New York time."""
+    bars outside market hours (09:15-15:30 IST for India, 09:30-16:00 ET for US)."""
+    open_min, _, n_bars = session_spec(market)
     meta = result.get("meta") or {}
     stamps = result.get("timestamp") or []
     q = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
@@ -294,9 +364,9 @@ def parse_bars(result, now_utc):
             dropped["off_grid"] += 1
             continue
         start = utc_of(ts)
-        local = to_eastern(start)
-        mins = local.hour * 60 + local.minute - OPEN_MIN
-        if mins < 0 or mins >= SESSION_BARS * 5:
+        local = to_market_time(start, market)
+        mins = local.hour * 60 + local.minute - open_min
+        if mins < 0 or mins >= n_bars * 5:
             dropped["outside_hours"] += 1
             continue
         if start + datetime.timedelta(seconds=INTERVAL) > as_of:
@@ -315,16 +385,19 @@ def split_sessions(bars):
     return days
 
 
-def full_sessions(days, before):
-    """Full sessions (all 78 bars) strictly before the plan's date, oldest first,
-    and the short ones that were left out (half days, gaps)."""
+def full_sessions(days, before, market="us"):
+    """Full sessions strictly before the plan's date, oldest first, and the short ones
+    that were left out. US requires all 78 bars; India accepts 73-75 bars (Yahoo's free
+    NSE feed often omits the 15:20-15:30 IST closing bars) without fabricating missing slots."""
+    _, _, n_bars = session_spec(market)
+    min_bars = INDIA_MIN_SESSION_BARS if market == "in" else n_bars
     full, short = [], []
     for d in sorted(days):
         if d >= before:
             continue
         s = days[d]
-        if len(s) == SESSION_BARS:
-            full.append((d, [s[i] for i in range(SESSION_BARS)]))
+        if len(s) >= min_bars and (market != "in" or 0 in s):
+            full.append((d, [s.get(i) for i in range(n_bars)]))
         else:
             short.append({"date": d, "bars": len(s)})
     return full, short
@@ -332,11 +405,15 @@ def full_sessions(days, before):
 
 # ---------------------------------------------------------------- the simulation (sim.py)
 
-def build_pool(sessions):
-    """pool[i] = every past session's bar i as (o, h, l, c) / bar i-1's close, in date order."""
-    pool = [[] for _ in range(SESSION_BARS)]
+def build_pool(sessions, market="us"):
+    """pool[i] = every past session's bar i as (o, h, l, c) / bar i-1's close, in date order.
+    Missing slots (None, possible in India 73-74 bar Yahoo sessions) are skipped, not fabricated."""
+    _, _, n_bars = session_spec(market)
+    pool = [[] for _ in range(n_bars)]
     for _, D in sessions:
-        for i in range(1, SESSION_BARS):
+        for i in range(1, n_bars):
+            if D[i] is None or D[i - 1] is None:
+                continue
             pc = D[i - 1]["c"]
             pool[i].append((D[i]["o"] / pc, D[i]["h"] / pc, D[i]["l"] / pc, D[i]["c"] / pc))
     return pool
@@ -346,14 +423,27 @@ def pct(a, q):
     return a[min(len(a) - 1, int(q * len(a)))]
 
 
-def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy"):
+def _pick_slot(pool, idx, n_bars):
+    if pool[idx]:
+        return idx
+    for dist in range(1, n_bars):
+        if idx - dist >= 1 and pool[idx - dist]:
+            return idx - dist
+        if idx + dist < n_bars and pool[idx + dist]:
+            return idx + dist
+    raise TMError("no historical bars available for slot %d" % idx)
+
+
+def simulate(pool, entry, stop, target, k, last, replays=10000, seed=19, window=2, side="buy", market="us"):
     """Monte Carlo replays of bars k+1..last. Same draws and order as the reel's sim.py."""
+    _, _, n_bars = session_spec(market)
     long = side == "buy"
     risk = (entry - stop) if long else (stop - entry)
     r_target = round(((target - entry) if long else (entry - target)) / risk, 4)
 
     def slot(rng, i):
-        return i if window == 0 else min(SESSION_BARS - 1, max(1, i + rng.randint(-window, window)))
+        idx = i if window == 0 else min(n_bars - 1, max(1, i + rng.randint(-window, window)))
+        return _pick_slot(pool, idx, n_bars)
 
     rng = random.Random(seed)
     choice = rng.choice
@@ -448,16 +538,20 @@ def rule_stop(rule, oh, ol, entry, long):
     return cents_away(entry * (1 - frac) if long else entry * (1 + frac), long)
 
 
-def history_replay(sessions, rule, last, side="buy"):
+def history_replay(sessions, rule, last, side="buy", market="us"):
     """The plan's rule on every past full session: entry = the first bar after the
     opening range to close beyond it (up to the --until bar), then stop first, then
     target, bar by bar, else the close at --until."""
+    open_min, _, _ = session_spec(market)
     long = side == "buy"
     n = rule["or_minutes"] // 5
     trades = []
     for d, D in sessions:
+        if any(D[i] is None for i in range(n)):
+            continue
         oh, ol = opening_range(D, n)
-        kk = next((i for i in range(n, last + 1) if (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
+        kk = next((i for i in range(n, last + 1)
+                   if D[i] is not None and (D[i]["c"] > oh if long else D[i]["c"] < ol)), None)
         if kk is None:
             continue
         e = round(D[kk]["c"], 2)
@@ -468,16 +562,18 @@ def history_replay(sessions, rule, last, side="buy"):
         t = round(e + rule["target_r"] * risk, 2) if long else round(e - rule["target_r"] * risk, 2)
         oc = None
         for b in D[kk + 1:last + 1]:
+            if b is None:
+                continue
             if (b["l"] <= s) if long else (b["h"] >= s):
                 oc = "stop"
                 break
             if (b["h"] >= t) if long else (b["l"] <= t):
                 oc = "target"
                 break
-        cl = D[last]["c"]
+        cl = next((D[i]["c"] for i in range(last, kk, -1) if D[i] is not None), e)
         R = ((t - e) if long else (e - t)) / risk if oc == "target" else -1.0 if oc == "stop" else \
             ((cl - e) if long else (e - cl)) / risk
-        trades.append({"date": d, "time": clock12(OPEN_MIN + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
+        trades.append({"date": d, "time": clock12(open_min + 5 * (kk + 1)), "entry": e, "stop": s, "target": t,
                        "outcome": oc or "close", "R": round(R, 2)})
     return {
         "sessions": len(sessions), "triggered": len(trades),
@@ -502,13 +598,26 @@ def _num(v, what):
     return x
 
 
-def load_plan(a, now_utc):
+def peek_market(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    m = doc.get("market") if isinstance(doc, dict) else None
+    return m if m in ("in", "us") else None
+
+
+def load_plan(a, now_utc, market="us"):
     """The plan from --plan (trader/plan.json) or from the flags, checked and normalized."""
     if a.symbol:
         missing = [f for f in ("entry", "stop", "target", "entry_time") if getattr(a, f) is None]
         if missing:
             raise TMError("with --symbol also give %s" % ", ".join("--" + m.replace("_", "-") for m in missing))
-        raw = {"symbol": a.symbol, "side": a.side, "date": a.date or to_eastern(now_utc).date().isoformat(),
+        raw = {"market": market, "symbol": a.symbol, "side": a.side,
+               "date": a.date or to_market_time(now_utc, market).date().isoformat(),
                "entry": a.entry, "stop": a.stop, "target": a.target, "entry_time": a.entry_time,
                "setup": a.setup, "opening_range": {"minutes": a.or_minutes}, "stop_rule": a.stop_rule,
                "interval": "5m"}
@@ -525,13 +634,17 @@ def load_plan(a, now_utc):
         if not isinstance(raw, dict):
             raise TMError("%s is not a plan" % a.plan)
         src = a.plan
-    return normalize_plan(raw, src)
+    return normalize_plan(raw, src, market=market)
 
 
-def normalize_plan(raw, src="flags"):
+def normalize_plan(raw, src="flags", market=None):
     """A plan dict (trader/plan.json shape) -> the checked plan the time machine runs."""
+    if market is None:
+        m = raw.get("market")
+        market = m if m in ("in", "us") else "us"
+    open_min, _, n_bars = session_spec(market)
     sym = str(raw.get("symbol") or "").strip().upper()
-    if not re.match(r"^[A-Z][A-Z0-9.\-]{0,9}$", sym):
+    if not re.match(r"^\^?[A-Z0-9][A-Z0-9.&\-]{0,23}$", sym):
         raise TMError("the plan needs a ticker symbol, got %r" % raw.get("symbol"))
     side = str(raw.get("side") or "buy").lower()
     if side not in ("buy", "sell"):
@@ -552,11 +665,12 @@ def normalize_plan(raw, src="flags"):
         raise TMError("a sell needs target < entry < stop (got target %s, entry %s, stop %s)" % (target, entry, stop))
     k = None
     if raw.get("entry_time"):
-        close_min = parse_clock(raw["entry_time"], "entry_time")
-        if (close_min - OPEN_MIN) % 5:
-            raise TMError("entry_time %s is not on the 5-minute grid (use the bar's close, e.g. 10:15 AM)"
-                          % raw["entry_time"])
-        k = (close_min - OPEN_MIN) // 5 - 1
+        close_min = parse_clock(raw["entry_time"], "entry_time", market=market)
+        if (close_min - open_min) % 5:
+            sample = "9:35 AM" if market == "in" else "10:15 AM"
+            raise TMError("entry_time %s is not on the 5-minute grid (use the bar's close, e.g. %s)"
+                          % (raw["entry_time"], sample))
+        k = (close_min - open_min) // 5 - 1
     if raw.get("entry_bar") is not None:
         try:
             kb = int(raw["entry_bar"])
@@ -567,22 +681,24 @@ def normalize_plan(raw, src="flags"):
                           % (kb, raw["entry_time"], k))
         k = kb
     if k is None:
-        raise TMError("the plan needs entry_time (the entry bar's close, e.g. 10:15 AM) or entry_bar")
-    if not 0 <= k <= SESSION_BARS - 2:
-        raise TMError("the entry must close between 9:35 AM and 3:55 PM to leave bars to replay "
-                      "(got %s)" % clock12(OPEN_MIN + 5 * (k + 1)))
+        sample = "9:35 AM" if market == "in" else "10:15 AM"
+        raise TMError("the plan needs entry_time (the entry bar's close, e.g. %s) or entry_bar" % sample)
+    if not 0 <= k <= n_bars - 2:
+        raise TMError("the entry must close between %s and %s to leave bars to replay "
+                      "(got %s)" % (clock12(open_min + 5), clock12(open_min + 5 * (n_bars - 1)),
+                                    clock12(open_min + 5 * (k + 1))))
     orng = raw.get("opening_range") or {}
     or_min = orng.get("minutes", 15) if isinstance(orng, dict) else 15
     try:
         or_min = int(or_min)
     except (TypeError, ValueError):
         raise TMError("opening_range.minutes must be a number")
-    if or_min < 5 or or_min % 5 or or_min >= 390:
+    if or_min < 5 or or_min % 5 or or_min >= n_bars * 5:
         raise TMError("opening_range.minutes must be a multiple of 5 (got %s)" % or_min)
     risk = (entry - stop) if long else (stop - entry)
     return {
-        "symbol": sym, "side": side, "date": date, "setup": str(raw.get("setup") or "orb"),
-        "entry": entry, "entry_time": clock12(OPEN_MIN + 5 * (k + 1)), "entry_bar": k,
+        "market": market, "symbol": sym, "side": side, "date": date, "setup": str(raw.get("setup") or "orb"),
+        "entry": entry, "entry_time": clock12(open_min + 5 * (k + 1)), "entry_bar": k,
         "stop": stop, "target": target, "risk_per_share": round(risk, 2),
         "target_r": round(((target - entry) if long else (entry - target)) / risk, 2),
         "opening_range": dict(orng, minutes=or_min) if isinstance(orng, dict) else {"minutes": or_min},
@@ -623,8 +739,8 @@ def resolve_rule(plan, entry_day):
 
 # ---------------------------------------------------------------- the run
 
-def _until12(mc):
-    t = mc.get("until") or "16:00"
+def _until12(mc, market="us"):
+    t = mc.get("until") or ("15:30" if market == "in" else "16:00")
     return clock12(int(t[:2]) * 60 + int(t[3:]))
 
 
@@ -639,13 +755,13 @@ def lean(mc):
     return share - even, share, even
 
 
-def verdict(mc):
+def verdict(mc, market="us"):
     """One line from the numbers, see the docstring for the thresholds."""
     pt, ps = mc["p_target"], mc["p_stop"]
     lv = lean(mc)
     if lv is None:
-        return "No replay reached the target or the stop by %s: the price at %s decides every one." % (
-            _until12(mc), _until12(mc))
+        u12 = _until12(mc, market)
+        return "No replay reached the target or the stop by %s: the price at %s decides every one." % (u12, u12)
     d, share, even = lv
     r = mc.get("r_at_target") or 1.0
     one_r = abs(r - 1.0) < 0.005
@@ -662,13 +778,14 @@ def verdict(mc):
             "it did in %.0f %% (%s)." % (head, round(r, 2), 100 * even, 100 * share, odds))
 
 
-def verdict_notes(mc):
+def verdict_notes(mc, market="us"):
     """The lines printed right below the verdict, so nothing reads as one-sided."""
     notes = []
     pn = mc.get("p_neither", 0)
     if pn > MANY_NEITHER and lean(mc) is not None:
+        u12 = _until12(mc, market)
         notes.append("%.1f %% of the replays hit neither by %s; the price at %s decides those."
-                     % (100 * pn, _until12(mc), _until12(mc)))
+                     % (100 * pn, u12, u12))
     lv = lean(mc)
     avg = mc.get("avg_R")
     if lv and abs(lv[0]) >= COIN_FLIP and avg is not None and avg != 0 and (avg > 0) != (lv[0] > 0):
@@ -676,17 +793,22 @@ def verdict_notes(mc):
     return notes
 
 
-def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo"):
+def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=None, source="yahoo", market=None):
     """Chart JSON text + a normalized plan -> the timemachine.json document."""
+    if market is None:
+        m = plan.get("market")
+        market = m if m in ("in", "us") else "us"
+    open_min, close_min, _ = session_spec(market)
     if not 1 <= replays <= 1000000:
         raise TMError("--replays must be between 1 and 1,000,000")
     if not 0 <= window <= 10:
         raise TMError("--window must be between 0 and 10 bars")
     sym = plan["symbol"]
+    ysym = yahoo_symbol(sym)
     result = chart_result(text, sym)
-    meta, bars, dropped = parse_bars(result, now_utc)
+    meta, bars, dropped = parse_bars(result, now_utc, market=market)
     msym = str(meta.get("symbol") or "").upper()
-    if msym and msym != sym.replace(".", "-"):
+    if msym and msym != ysym:
         raise TMError("the data is for %s but the plan is for %s" % (msym, sym))
     gran = meta.get("dataGranularity")
     if gran and gran != "5m":
@@ -694,13 +816,13 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     if not bars:
         raise TMError("no complete 5-minute bars for %s in the data" % sym)
     k = plan["entry_bar"]
-    early = plan["date"] in NYSE_EARLY_CLOSE
-    end_min = EARLY_MIN if early else CLOSE_MIN
-    until_min = end_min if until is None else parse_clock(until, "--until")
-    if (until_min - OPEN_MIN) % 5 or until_min > end_min:
+    early = (market == "us" and plan["date"] in NYSE_EARLY_CLOSE)
+    end_min = EARLY_MIN if early else close_min
+    until_min = end_min if until is None else parse_clock(until, "--until", market=market)
+    if (until_min - open_min) % 5 or until_min > end_min:
         raise TMError("--until must be on the 5-minute grid and no later than %s%s"
                       % (clock12(end_min), " (an early close)" if early else ""))
-    last = (until_min - OPEN_MIN) // 5 - 1
+    last = (until_min - open_min) // 5 - 1
     if last <= k:
         raise TMError("--until %s leaves nothing to replay after the %s entry" % (clock12(until_min),
                                                                              plan["entry_time"]))
@@ -710,26 +832,33 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
         reason = ("no bars for that day" if not entry_day else
                   "the data stops at the %s bar" % entry_day[max(entry_day)]["start"])
         raise TMError("the entry is not in the data: no complete %s bar (closing %s) on %s for %s (%s)"
-                      % (clock24(OPEN_MIN + 5 * k), plan["entry_time"], plan["date"], sym, reason))
+                      % (clock24(open_min + 5 * k), plan["entry_time"], plan["date"], sym, reason))
     eb = entry_day[k]
     warn = []
     if not eb["l"] - 0.01 <= plan["entry"] <= eb["h"] + 0.01:
         warn.append("the plan's entry %.2f is outside that bar's range %.2f to %.2f"
                     % (plan["entry"], eb["l"], eb["h"]))
-    sessions, short = full_sessions(days, plan["date"])
+    sessions, short = full_sessions(days, plan["date"], market=market)
     if len(sessions) < MIN_SESSIONS:
         raise TMError("only %d full session(s) of %s before %s in the data; the time machine needs at least %d"
                       % (len(sessions), sym, plan["date"], MIN_SESSIONS))
-    pool = build_pool(sessions)
-    mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window, plan["side"])
+    if market == "in":
+        partial = sum(1 for _, D in sessions if any(b is None for b in D))
+        if partial:
+            warn.append("%d of %d NSE sessions had 73-74 of 75 bars (Yahoo often omits the 15:20-15:30 IST "
+                        "closing bars); missing slots were skipped, not fabricated" % (partial, len(sessions)))
+    pool = build_pool(sessions, market=market)
+    mc = simulate(pool, plan["entry"], plan["stop"], plan["target"], k, last, replays, seed, window,
+                  plan["side"], market=market)
     mc = dict(mc, until=clock24(until_min), pool_sessions=len(sessions), pool_from=sessions[0][0],
               pool_to=sessions[-1][0],
-              band_times=[clock24(OPEN_MIN + 5 * (j + 1)) for j in range(k, last + 1)])
+              band_times=[clock24(open_min + 5 * (j + 1)) for j in range(k, last + 1)])
     rule = resolve_rule(plan, entry_day)
     plan_out = {kk: v for kk, v in plan.items() if v is not None}
+    plan_out["market"] = market
     if rule:
         plan_out["stop_rule"] = rule["stop_rule"]
-        history = history_replay(sessions, rule, last, plan["side"])
+        history = history_replay(sessions, rule, last, plan["side"], market=market)
     else:
         history = {"sessions": len(sessions), "triggered": 0, "rule": None, "trades": [],
                    "note": "skipped: the history replay knows the opening-range breakout (orb) only, "
@@ -737,16 +866,17 @@ def time_machine(text, plan, now_utc, replays=10000, seed=19, window=2, until=No
     last_bar = bars[-1]
     return {
         "created_by": "trader-timemachine",
+        "market": market,
         "created_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source,
         "data": {"symbol": msym or sym, "interval": "5m", "range": "60d",
-                 "last_bar": "%s %s ET" % (last_bar["date"], last_bar["start"]),
+                 "last_bar": "%s %s %s" % (last_bar["date"], last_bar["start"], tz_label(market)),
                  "dropped": dropped, "short_sessions_left_out": short},
         "plan": plan_out,
         "mc": mc,
         "history": history,
-        "verdict": verdict(mc),
-        "verdict_notes": verdict_notes(mc),
+        "verdict": verdict(mc, market=market),
+        "verdict_notes": verdict_notes(mc, market=market),
         "warnings": warn,
         "note": ("A simulation built from %s's own last %d full sessions. It is not a prediction: earnings, "
                  "news and halts can do things those sessions never did. Same seed, same numbers." % (sym, len(sessions))),
@@ -759,31 +889,41 @@ def pc(x):
     return "%.1f %%" % (100.0 * x)
 
 
+def fmt_px(x, market="us"):
+    if market == "in":
+        return "\u20b9%s" % "{:,.2f}".format(float(x))
+    return "%.2f" % float(x)
+
+
 def report(doc):
     p, m, h = doc["plan"], doc["mc"], doc["history"]
+    market = doc.get("market") or p.get("market") or "us"
+    tz_suf = (" " + tz_label(market)) if market == "in" else ""
     long = p["side"] == "buy"
     until = clock12(int(m["until"][:2]) * 60 + int(m["until"][3:]))
     wd = WEEKDAYS[datetime.date.fromisoformat(p["date"]).weekday()]
     r = p["target_r"]
     lines = [
-        "%s %s, %s %s: entry %.2f at %s (bar %d), stop %.2f, target %.2f (%sR, risk %.2f a share)."
-        % (p["symbol"], p["side"], wd, p["date"], p["entry"], p["entry_time"], p["entry_bar"], p["stop"],
-           p["target"], ("%g" % r), p["risk_per_share"]),
-        "%s replays of the rest of the session, %s to %s (%d five-minute bars), seed %d."
-        % ("{:,}".format(m["replays"]), p["entry_time"], until, m["bars_left"], m["seed"]),
+        "%s %s, %s %s: entry %s at %s%s (bar %d), stop %s, target %s (%sR, risk %s a share)."
+        % (p["symbol"], p["side"], wd, p["date"], fmt_px(p["entry"], market), p["entry_time"], tz_suf,
+           p["entry_bar"], fmt_px(p["stop"], market), fmt_px(p["target"], market), ("%g" % r),
+           fmt_px(p["risk_per_share"], market)),
+        "%s replays of the rest of the session, %s to %s%s (%d five-minute bars), seed %d."
+        % ("{:,}".format(m["replays"]), p["entry_time"], until, tz_suf, m["bars_left"], m["seed"]),
         "Each bar is drawn whole from %s's own 5-min bars at the same time of day (+-%d bars) over its last "
         "%d full sessions (%s to %s)." % (p["symbol"], m["window"], m["pool_sessions"], m["pool_from"], m["pool_to"]),
         "",
         "  target first   %s" % pc(m["p_target"]),
         "  stop first     %s" % pc(m["p_stop"]),
-        "  neither        %-8s still open at %s" % (pc(m["p_neither"]), until),
-        "  green          %-8s target first, or %s the entry at %s" % (pc(m["p_green"]),
-                                                                       "above" if long else "below", until),
+        "  neither        %-8s still open at %s%s" % (pc(m["p_neither"]), until, tz_suf),
+        "  green          %-8s target first, or %s the entry at %s%s" % (pc(m["p_green"]),
+                                                                         "above" if long else "below", until, tz_suf),
         "",
-        "  Price at %s: median %.2f, 90 %% of replays between %.2f and %.2f."
-        % (until, m["median_close"], m["p5_close"], m["p95_close"]),
-        "  Average R: %+.3f (R = the %.2f risk: %sR at the target, -1R at the stop)."
-        % (m["avg_R"], p["risk_per_share"], ("+%g" % m["r_at_target"]), ),
+        "  Price at %s%s: median %s, 90 %% of replays between %s and %s."
+        % (until, tz_suf, fmt_px(m["median_close"], market), fmt_px(m["p5_close"], market),
+           fmt_px(m["p95_close"], market)),
+        "  Average R: %+.3f (R = the %s risk: %sR at the target, -1R at the stop)."
+        % (m["avg_R"], fmt_px(p["risk_per_share"], market), ("+%g" % m["r_at_target"]), ),
         "",
     ]
     if h.get("rule"):
@@ -836,8 +976,10 @@ def render_chart(doc, height=17):
         marks[row(p["entry"])] = "entry"
     for r in (row(p["target"]), row(p["stop"])):
         grid[r] = ["-" if ch == " " else ch for ch in grid[r]]
-    out = ["%s %s, %s replay paths from the %s entry (seed %d)" % (
-        p["symbol"], p["date"], "{:,}".format(m.get("band_paths", BAND_PATHS)), p["entry_time"], m["seed"])]
+    market = doc.get("market") or p.get("market") or "us"
+    tz_suf = (" " + tz_label(market)) if market == "in" else ""
+    out = ["%s %s, %s replay paths from the %s%s entry (seed %d)" % (
+        p["symbol"], p["date"], "{:,}".format(m.get("band_paths", BAND_PATHS)), p["entry_time"], tz_suf, m["seed"])]
     for r in range(height):
         label = marks.get(r)
         price = {"target": p["target"], "stop": p["stop"], "entry": p["entry"]}.get(label, hi - r * step)
@@ -868,13 +1010,17 @@ def _write(path, doc):
 
 
 def compute(a):
-    now = parse_now(a.now)
-    plan = load_plan(a, now)
+    market = a.market
+    if not market and not a.symbol:
+        market = peek_market(a.plan)
+    market = market or DEFAULT_MARKET
+    now = parse_now(a.now, market=market)
+    plan = load_plan(a, now, market=market)
     if a.offline:
         text, source = read_offline(a.offline, plan["symbol"]), "offline"
     else:
         text, source = fetch_chart(plan["symbol"]), "yahoo"
-    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source)
+    return time_machine(text, plan, now, a.replays, a.seed, a.window, a.until, source, market=market)
 
 
 def cmd_run(a):
@@ -910,27 +1056,36 @@ def cmd_chart(a):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     ap = argparse.ArgumentParser(description="Time Machine: replay a planned day trade (trader-timemachine).")
     sub = ap.add_subparsers(dest="cmd")
 
     def common(p):
+        p.add_argument("--market", choices=("in", "us"), default=None,
+                       help="market profile: in (NSE/BSE, 75 bars, IST, default) or us (NYSE, 78 bars, ET); inherits plan.json if omitted")
         p.add_argument("--plan", default="trader/plan.json", help="the plan from trader-exit")
         p.add_argument("--symbol", help="or give the plan as flags: ticker")
         p.add_argument("--side", default="buy", choices=["buy", "sell"])
-        p.add_argument("--date", help="the plan's day, YYYY-MM-DD (default today, New York)")
+        p.add_argument("--date", help="the plan's day, YYYY-MM-DD (default today, market local time)")
         p.add_argument("--entry", type=float)
         p.add_argument("--stop", type=float)
         p.add_argument("--target", type=float)
-        p.add_argument("--entry-time", help='the entry bar\'s close, e.g. "10:15 AM"')
+        p.add_argument("--entry-time", help='the entry bar\'s close, e.g. "9:35 AM"')
         p.add_argument("--setup", default="orb")
         p.add_argument("--or-minutes", type=int, default=15)
         p.add_argument("--stop-rule", default="auto", choices=["auto", "or_mid", "or_low", "or_high", "pct"])
         p.add_argument("--replays", type=int, default=10000)
         p.add_argument("--seed", type=int, default=19)
         p.add_argument("--window", type=int, default=2, help="draw from the same time of day +- this many bars")
-        p.add_argument("--until", help="end each replay at this time (default 16:00, the close)")
+        p.add_argument("--until", help="end each replay at this time (default 15:30 IST / 16:00 ET, the close)")
         p.add_argument("--offline", metavar="FILE", help="a saved Yahoo chart JSON (.json or .json.gz), no network")
-        p.add_argument("--now", help='pretend it is this time ("2026-10-19 10:15" New York, or ISO with Z)')
+        p.add_argument("--now", help='pretend it is this time ("2026-10-19 09:35" IST, or ISO with Z)')
 
     p = sub.add_parser("run", help="replay the plan: 10,000 simulated sessions plus the history")
     common(p)

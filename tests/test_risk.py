@@ -120,7 +120,7 @@ class TheReel(unittest.TestCase):
             none = os.path.join(d, "none")
             buf = io.StringIO()
             with redirect_stdout(buf):
-                code = check.main(["--orders", TSLA_PATH, "--config", CFG_PATH, "--portfolio", none,
+                code = check.main(["--market", "us", "--orders", TSLA_PATH, "--config", CFG_PATH, "--portfolio", none,
                                    "--prices", none, "--state", none, "--now", NOW, "--out", out])
             text = buf.getvalue()
             self.assertEqual(code, 0)
@@ -469,7 +469,7 @@ class Cli(unittest.TestCase):
                            "detail": {"TSLA": {"time": "2026-10-19T14:52:13Z", "fetched": "2026-10-19T14:55:00Z"}}},
                           fh)
             none = os.path.join(d, "none")
-            base = ["--orders", TSLA_PATH, "--config", CFG_PATH, "--portfolio", none, "--prices", pp,
+            base = ["--market", "us", "--orders", TSLA_PATH, "--config", CFG_PATH, "--portfolio", none, "--prices", pp,
                     "--state", none, "--no-write"]
             buf = io.StringIO()
             with redirect_stdout(buf):
@@ -487,7 +487,7 @@ class Cli(unittest.TestCase):
             out = os.path.join(d, "state", "risk.json")
             buf = io.StringIO()
             with redirect_stdout(buf):
-                code = check.main(["--orders", V1_ORDERS_PATH, "--config", c, "--portfolio", none, "--prices", none,
+                code = check.main(["--market", "us", "--orders", V1_ORDERS_PATH, "--config", c, "--portfolio", none, "--prices", none,
                                    "--state", none, "--today", V1_TODAY, "--out", out])
             self.assertEqual(code, 0)
             self.assertIn("5 passed, 0 blocked", buf.getvalue())
@@ -499,7 +499,7 @@ class Cli(unittest.TestCase):
             with open(bad, "w") as fh:
                 json.dump({"orders": v1_orders() + [buy("AAPL", 100)]}, fh)
             with redirect_stdout(io.StringIO()):
-                code = check.main(["--orders", bad, "--config", c, "--portfolio", none, "--prices", none,
+                code = check.main(["--market", "us", "--orders", bad, "--config", c, "--portfolio", none, "--prices", none,
                                    "--state", none, "--today", V1_TODAY, "--no-write"])
             self.assertEqual(code, 1)
 
@@ -510,12 +510,12 @@ class Cli(unittest.TestCase):
         self.assertIn("no orders file", err.getvalue())
         err = io.StringIO()
         with redirect_stderr(err):
-            self.assertEqual(check.main(["--orders", TSLA_PATH, "--now", "noon", "--no-write"]), 1)
+            self.assertEqual(check.main(["--market", "us", "--orders", TSLA_PATH, "--now", "noon", "--no-write"]), 1)
         self.assertIn("--now wants", err.getvalue())
         self.assertNotIn("Traceback", err.getvalue())
         err = io.StringIO()
         with redirect_stderr(err):
-            self.assertEqual(check.main(["--orders", TSLA_PATH, "--today", "monday", "--no-write"]), 1)
+            self.assertEqual(check.main(["--market", "us", "--orders", TSLA_PATH, "--today", "monday", "--no-write"]), 1)
         self.assertIn("--today wants", err.getvalue())
 
 

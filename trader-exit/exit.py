@@ -3,11 +3,16 @@
 enter, so you know when to get out. Standard library only. Long side only.
 It never places an order.
 
+Default market is India (`--market in`: NSE/BSE, IST 09:15-15:30, INR,
+default flat_by 15:15). Pass `--market us` for the original US/NYSE/ET
+behavior (inherits `"market"` from `trader/entry.json` or `trader/plan.json`
+when `--market` is omitted).
+
     python3 exit.py plan                                    # from trader/entry.json: or-mid stop, 2R target
-    python3 exit.py plan --stop or-mid --target 1R --write  # the reel: stop 358.32, target 370.04
-    python3 exit.py plan --symbol TSLA --entry 364.18 --or-high 362.18 --or-low 354.47
-    python3 exit.py plan --stop atr:1.5 --offline TSLA.json # ATR needs the session's bars
-    python3 exit.py plan --symbol NVDA --entry 190.25 --setup level --stop pct:1
+    python3 exit.py plan --stop or-mid --target 1R --write
+    python3 exit.py plan --symbol RELIANCE.NS --entry 1305 --or-high 1301 --or-low 1292
+    python3 exit.py plan --stop atr:1.5 --offline RELIANCE.NS.json
+    python3 exit.py plan --market us --stop or-mid --target 1R --write
     python3 exit.py show                                    # the current trader/plan.json
 
 Stops (a long's stop rounds DOWN to the cent, away from the entry):
@@ -29,8 +34,9 @@ it, a risk under 0.05% of the price (too tight to survive the spread), an
 entry.json that has not triggered (unless you give --entry), a short (v2
 plans longs only).
 
-flat_by (default 15:55, or "flat_by" in trader/config.json): out by then, win
-or lose. On a 1:00 p.m. early close it moves up with the close (12:55).
+flat_by (default 15:15 IST for India, 15:55 ET for US, or "flat_by" in
+trader/config.json): out by then, win or lose. On a US 1:00 p.m. early close
+it moves up with the close (12:55).
 "min_reward_risk" in the config (default 1.0) only warns here; trader-risk
 enforces it.
 
@@ -47,19 +53,54 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR, ROUND_HALF_UP
 
-UA = "Mozilla/5.0 (compatible; day-trader-skill/2.0; +https://github.com/Jakeschincariol/day-trader-skill)"
+DEFAULT_MARKET = "in"
+UA = "Mozilla/5.0 (compatible; Indian-Stock-Analyser/1.0; +https://github.com/Sharath262005/Indian-Stock-Analyser)"
 BACKOFF = 5.0
 HOSTS = ("query2", "query1")
 INTERVALS = {"1m": 60, "5m": 300}
 DEFAULTS = {"flat_by": "15:55", "min_reward_risk": 1.0}
+INDIA_DEFAULTS = {"flat_by": "15:15", "min_reward_risk": 1.0}
 ATR_BARS = 14
 MIN_RISK_PCT = Decimal("0.05")     # risk under 0.05% of the price is inside the spread's noise
 CENT = Decimal("0.01")
 EPOCH = datetime.datetime(1970, 1, 1)
+IST_DELTA = datetime.timedelta(hours=5, minutes=30)
 NOTE = "A stop is a plan, not a guarantee: a gap or a fast market can fill past it."
+
+NSE_HOLIDAYS = {
+    "2026-01-15": "Municipal Corporation Election - Maharashtra",
+    "2026-01-26": "Republic Day",
+    "2026-03-03": "Holi",
+    "2026-03-26": "Shri Ram Navami",
+    "2026-03-31": "Shri Mahavir Jayanti",
+    "2026-04-03": "Good Friday",
+    "2026-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2026-05-01": "Maharashtra Day",
+    "2026-05-28": "Bakri Id",
+    "2026-06-26": "Muharram",
+    "2026-09-14": "Ganesh Chaturthi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra",
+    "2026-11-10": "Diwali-Balipratipada",
+    "2026-11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
+    "2026-12-25": "Christmas",
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-10-29": "Diwali Laxmi Pujan (regular session closed; special Muhurat session)",
+}
+NSE_OPEN = datetime.time(9, 15)
+NSE_CLOSE = datetime.time(15, 30)
 
 NYSE_HOLIDAYS = {
     "2026-01-01": "New Year's Day",
@@ -126,6 +167,34 @@ def eastern_to_utc(local):
     return local + datetime.timedelta(hours=5)
 
 
+def to_ist(utc):
+    return utc.replace(tzinfo=None) + IST_DELTA
+
+
+def ist_to_utc(local):
+    return local.replace(tzinfo=None) - IST_DELTA
+
+
+def to_market_time(utc, market="us"):
+    return to_ist(utc) if market == "in" else to_eastern(utc)
+
+
+def market_to_utc(local, market="us"):
+    return ist_to_utc(local) if market == "in" else eastern_to_utc(local)
+
+
+def tz_label(market="us"):
+    return "IST" if market == "in" else "ET"
+
+
+def zone_name(market="us"):
+    return "India time" if market == "in" else "New York time"
+
+
+def defaults_for(market="us"):
+    return INDIA_DEFAULTS if market == "in" else DEFAULTS
+
+
 def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
 
@@ -134,29 +203,31 @@ def utc_of(ts):
     return EPOCH + datetime.timedelta(seconds=int(ts))
 
 
-def parse_now(text):
-    """--now -> naive UTC. A time without an offset is New York time."""
+def parse_now(text, market="us"):
+    """--now -> naive UTC. A time without an offset is market local time."""
     if not text:
         return utc_now()
     t = text.strip()
-    if t.upper().endswith(" ET"):
-        t = t[:-3].strip()
+    if t.upper().endswith(" IST") or t.upper().endswith(" ET"):
+        t = t.rsplit(" ", 1)[0].strip()
     if re.match(r"^\d{1,2}:\d{2}$", t):
-        t = "%s %s" % (to_eastern(utc_now()).date().isoformat(), t.zfill(5))
+        t = "%s %s" % (to_market_time(utc_now(), market).date().isoformat(), t.zfill(5))
     t = t.replace("Z", "+00:00")
     try:
         dt = datetime.datetime.fromisoformat(t)
     except ValueError:
-        raise PlanError('--now wants a New York time like "2026-10-19 10:15" (or ...Z for UTC)')
+        sample = "2026-10-19 09:35" if market == "in" else "2026-10-19 10:15"
+        raise PlanError('--now wants a %s like "%s" (or ...Z for UTC)' % (zone_name(market), sample))
     if dt.tzinfo is None:
-        return eastern_to_utc(dt)
+        return market_to_utc(dt, market)
     return (dt - dt.utcoffset()).replace(tzinfo=None)
 
 
-def parse_hhmm(text, what):
+def parse_hhmm(text, what, market="us"):
     m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", str(text))
     if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
-        raise PlanError("%s wants a New York time like 15:55, not %r" % (what, text))
+        sample = "15:15" if market == "in" else "15:55"
+        raise PlanError("%s wants a %s like %s, not %r" % (what, zone_name(market), sample, text))
     return datetime.time(int(m.group(1)), int(m.group(2)))
 
 
@@ -184,9 +255,15 @@ def ampm(t):
     return "%d:%02d %s" % (h, t.minute, "AM" if t.hour < 12 else "PM")
 
 
-def session(d):
-    """(open_time, close_time) in New York time, or None if closed all day."""
-    if d.weekday() >= 5 or d.isoformat() in NYSE_HOLIDAYS:
+def session(d, market="us"):
+    """(open_time, close_time) in market local time, or None if closed all day."""
+    if d.weekday() >= 5:
+        return None
+    if market == "in":
+        if d.isoformat() in NSE_HOLIDAYS:
+            return None
+        return NSE_OPEN, NSE_CLOSE
+    if d.isoformat() in NYSE_HOLIDAYS:
         return None
     return OPEN, (EARLY if d.isoformat() in NYSE_EARLY_CLOSE else CLOSE)
 
@@ -197,7 +274,7 @@ def D(x, what="a number"):
     try:
         if isinstance(x, float):
             return Decimal(repr(x))
-        return Decimal(str(x).strip().lstrip("$").replace(",", ""))
+        return Decimal(str(x).strip().lstrip("$\u20b9").strip().replace(",", ""))
     except (InvalidOperation, ValueError):
         raise PlanError("%s is not a number: %r" % (what, x))
 
@@ -212,8 +289,12 @@ def floor_cents(x):
     return D(x).quantize(CENT, rounding=ROUND_FLOOR)
 
 
-def money(x):
-    return "$%s" % format(D(x).quantize(CENT), ",f")
+def sym_cur(market="us"):
+    return "\u20b9" if market == "in" else "$"
+
+
+def money(x, market="us"):
+    return "%s%s" % (sym_cur(market), format(D(x).quantize(CENT), ",f"))
 
 
 def num(x):
@@ -237,7 +318,7 @@ def parse_stop(text):
         return "or_mid", None
     if t in ("or-low", "or_low", "low"):
         return "or_low", None
-    m = re.match(r"^(price|pct|atr):\s*\$?([0-9][0-9,]*\.?[0-9]*)$", t)
+    m = re.match(r"^(price|pct|atr):\s*[$\u20b9]?\s*([0-9][0-9,]*\.?[0-9]*)$", t)
     if not m:
         raise PlanError("--stop is or-mid, or-low, price:X, pct:X or atr:K (got %r)" % text)
     kind, val = m.group(1), D(m.group(2), "--stop")
@@ -256,7 +337,7 @@ def parse_target(text):
         if r <= 0:
             raise PlanError("--target needs an R multiple above 0, like 1R or 2R")
         return "r", r
-    m = re.match(r"^price:\s*\$?([0-9][0-9,]*\.?[0-9]*)$", t.lower())
+    m = re.match(r"^price:\s*[$\u20b9]?\s*([0-9][0-9,]*\.?[0-9]*)$", t.lower())
     if m:
         return "price", D(m.group(1), "--target")
     raise PlanError("--target is 2R, 1R, 1.5R ... or price:X (got %r)" % text)
@@ -268,22 +349,23 @@ def r_label(r):
 
 
 def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=None, or_low=None,
-            atr=None, atr_bars=None):
-    """The stop, the target and the risk, in exact cents. Raises PlanError with the reason."""
+            atr=None, atr_bars=None, market="us"):
+    """The stop, the target and the risk, in exact hundredths. Raises PlanError with the reason."""
+    cur = sym_cur(market)
     e = cents(entry)
     if e <= 0:
-        raise PlanError("the entry price must be above $0")
+        raise PlanError("the entry price must be above %s0" % cur)
     detail = ""
     if stop_rule in ("or_mid", "or_low"):
         if or_high is None or or_low is None:
             raise PlanError("an %s stop needs the opening range (--or-high and --or-low)" % stop_rule.replace("_", "-"))
         oh, ol = cents(or_high), cents(or_low)
         if oh <= ol:
-            raise PlanError("the opening-range high %s must be above its low %s" % (money(oh), money(ol)))
+            raise PlanError("the opening-range high %s must be above its low %s" % (money(oh, market), money(ol, market)))
         if stop_rule == "or_mid":
             raw = (oh + ol) / 2
             label = "opening-range midpoint"
-            detail = "(%s + %s) / 2 = $%s" % (money(oh), money(ol), num(raw))
+            detail = "(%s + %s) / 2 = %s%s" % (money(oh, market), money(ol, market), cur, num(raw))
         else:
             raw, label = ol, "opening-range low"
     elif stop_rule == "price":
@@ -291,31 +373,31 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
     elif stop_rule == "pct":
         raw = e * (1 - stop_param / 100)
         label = "%s%% under the entry" % num(stop_param)
-        detail = "%s x (1 - %s%%) = $%s" % (money(e), num(stop_param), num(raw))
+        detail = "%s x (1 - %s%%) = %s%s" % (money(e, market), num(stop_param), cur, num(raw))
     elif stop_rule == "atr":
         if atr is None:
             raise PlanError("an atr stop needs the session's bars")
         a = D(round(atr, 6))
         raw = e - stop_param * a
         label = "%s x ATR(%d) under the entry" % (num(stop_param), atr_bars)
-        detail = "ATR $%s over the %d bars to the entry%s" % (
-            num(a.quantize(Decimal("0.0001"))), atr_bars, " (fewer than 14 so far)" if atr_bars < ATR_BARS else "")
+        detail = "ATR %s%s over the %d bars to the entry%s" % (
+            cur, num(a.quantize(Decimal("0.0001"))), atr_bars, " (fewer than 14 so far)" if atr_bars < ATR_BARS else "")
     else:
         raise PlanError("unknown stop rule %r" % stop_rule)
     stop = floor_cents(raw)
     if stop != D(raw):
-        detail = (detail + ", rounded down" if detail else "$%s rounded down" % num(raw))
+        detail = (detail + ", rounded down" if detail else "%s%s rounded down" % (cur, num(raw)))
     if stop >= e:
         raise PlanError("the stop %s (%s) is at or above the entry %s: a long's stop goes under the entry"
-                        % (money(stop), label, money(e)))
+                        % (money(stop, market), label, money(e, market)))
     if stop <= 0:
-        raise PlanError("the stop works out to %s: pick a stop above $0" % money(stop))
+        raise PlanError("the stop works out to %s: pick a stop above %s0" % (money(stop, market), cur))
     risk = e - stop
     floor_risk = e * MIN_RISK_PCT / 100
     if risk < floor_risk:
         raise PlanError("the stop is %s under the entry, less than 0.05%% of the price (%s on %s): too tight to "
                         "survive the spread, normal wiggle would stop you out. Widen it."
-                        % (money(risk), money(floor_risk.quantize(CENT, rounding=ROUND_HALF_UP)), money(e)))
+                        % (money(risk, market), money(floor_risk.quantize(CENT, rounding=ROUND_HALF_UP), market), money(e, market)))
     if target_rule == "r":
         target = cents(e + target_param * risk)
         t_label = r_label(target_param)
@@ -324,7 +406,7 @@ def compute(entry, stop_rule, stop_param, target_rule, target_param, or_high=Non
         t_label = None
     if target <= e:
         raise PlanError("the target %s is at or below the entry %s: a long's target goes above it"
-                        % (money(target), money(e)))
+                        % (money(target, market), money(e, market)))
     rr = ((target - e) / risk).quantize(CENT, rounding=ROUND_HALF_UP)
     if t_label is None:
         t_label = "your price (%sR)" % ratio(rr)
@@ -390,14 +472,36 @@ def read_text(path):
         return fh.read()
 
 
-def load_chart(sym, interval, day, offline=None):
-    ysym = sym.upper().replace(".", "-")
+def is_indian_symbol(sym):
+    s = (sym or "").strip().upper()
+    return s.endswith((".NS", ".BO")) or s.startswith("^")
+
+
+def yahoo_symbol(sym):
+    s = (sym or "").strip().upper()
+    if is_indian_symbol(s):
+        return s
+    return s.replace(".", "-")
+
+
+def chart_path(sym, rng, interval):
+    ysym = urllib.parse.quote(yahoo_symbol(sym), safe="^.")
+    return "/v8/finance/chart/%s?range=%s&interval=%s" % (ysym, rng, interval)
+
+
+def load_chart(sym, interval, day, offline=None, market="us"):
+    raw_sym = sym.upper()
+    ysym = yahoo_symbol(raw_sym)
     if offline:
         path = offline
         if os.path.isdir(offline):
-            path = os.path.join(offline, ysym + ".json")
-            if not os.path.exists(path):
-                path += ".gz"
+            found = None
+            for name in (raw_sym + ".json", raw_sym + ".json.gz", ysym + ".json", ysym + ".json.gz"):
+                cand = os.path.join(offline, name)
+                if os.path.exists(cand):
+                    found = cand
+                    break
+            path = found or os.path.join(offline, ysym + ".json")
         if not os.path.exists(path):
             raise PlanError("no offline file %s" % path)
         try:
@@ -405,11 +509,11 @@ def load_chart(sym, interval, day, offline=None):
         except (OSError, ValueError) as e:
             raise PlanError("could not read %s: %s" % (path, e))
     else:
-        back = (to_eastern(utc_now()).date() - day).days
+        back = (to_market_time(utc_now(), market).date() - day).days
         rng = "1d" if back <= 0 else "5d" if back <= 6 else "1mo" if back <= 28 else "60d"
         if interval == "1m" and back > 6:
             raise PlanError("Yahoo keeps 1-minute bars for about a week")
-        text = yahoo_get("/v8/finance/chart/%s?range=%s&interval=%s" % (ysym, rng, interval))
+        text = yahoo_get(chart_path(ysym, rng, interval))
     try:
         data = json.loads(text)
         res = data["chart"]["result"]
@@ -439,22 +543,22 @@ def load_chart(sym, interval, day, offline=None):
     return {"bars": bars, "data_time": meta.get("regularMarketTime")}
 
 
-def session_bars(chart, day, interval, upto_slot=None, now_utc=None):
-    """Closed, on-grid bars of one New York session, oldest first (the live tick is dropped)."""
+def session_bars(chart, day, interval, upto_slot=None, now_utc=None, market="us"):
+    """Closed, on-grid bars of one market session, oldest first (the live tick is dropped)."""
     step = INTERVALS[interval]
-    s = session(day)
+    s = session(day, market)
     if not s:
         return []
     open_dt = datetime.datetime.combine(day, s[0])
     close_dt = datetime.datetime.combine(day, s[1])
     if now_utc is None and chart.get("data_time"):
         now_utc = utc_of(chart["data_time"])
-    local = to_eastern(now_utc) if now_utc else None
+    local = to_market_time(now_utc, market) if now_utc else None
     out = {}
     for b in chart["bars"]:
         if b["t"] % step:
             continue
-        et = to_eastern(utc_of(b["t"]))
+        et = to_market_time(utc_of(b["t"]), market)
         if et.date() != day or not (open_dt <= et < close_dt):
             continue
         if local and et + datetime.timedelta(seconds=step) > local:
@@ -492,27 +596,47 @@ def read_json(path, what):
         raise PlanError("%s is not valid JSON: %s" % (path, e))
 
 
-def read_config(path):
-    cfg = dict(DEFAULTS)
+def peek_market(path):
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    m = doc.get("market") if isinstance(doc, dict) else None
+    return m if m in ("in", "us") else None
+
+
+def read_config(path, market="us"):
+    base = defaults_for(market)
+    cfg = dict(base)
     if path and os.path.exists(path):
         doc = read_json(path, "config")
-        for k in DEFAULTS:
-            if doc.get(k) is not None:
-                cfg[k] = doc[k]
+        # Ignore the default US config (e.g. shipped trader/config.json) when running in India mode.
+        is_us_doc = (doc.get("market") == "us" or (
+            not doc.get("market") and any(k.endswith("_usd") for k in doc)))
+        if not (market == "in" and is_us_doc and os.path.normpath(path) == os.path.normpath("trader/config.json")):
+            for k in base:
+                if doc.get(k) is not None:
+                    cfg[k] = doc[k]
     return cfg
 
 
-def resolve_flat_by(day, explicit, cfg, entry_time):
-    """(HH:MM, note). The config's flat-by moves up with a 1:00 p.m. early close."""
-    t = parse_hhmm(explicit or cfg.get("flat_by") or DEFAULTS["flat_by"], "--flat-by" if explicit else "flat_by")
+def resolve_flat_by(day, explicit, cfg, entry_time, market="us"):
+    """(HH:MM, note). The US config's flat-by moves up with a 1:00 p.m. early close."""
+    base = defaults_for(market)
+    t = parse_hhmm(explicit or cfg.get("flat_by") or base["flat_by"],
+                   "--flat-by" if explicit else "flat_by", market=market)
     note = ""
-    s = session(day) if day else None
+    s = session(day, market) if day else None
     if s:
         close_dt = datetime.datetime.combine(day, s[1])
         at = datetime.datetime.combine(day, t)
         if at >= close_dt:
-            if explicit:
-                raise PlanError("--flat-by %s is at or after the %s close on %s" % (hm(t), ampm(s[1]), day))
+            if explicit or market == "in":
+                label = "--flat-by" if explicit else "flat_by"
+                raise PlanError("%s %s is at or after the %s close on %s" % (label, hm(t), ampm(s[1]), day))
             moved = at - (datetime.datetime.combine(day, CLOSE) - close_dt)
             if moved.time() <= OPEN:
                 raise PlanError("flat_by %s in the config is at or after the close" % hm(t))
@@ -562,9 +686,9 @@ def gather(a):
     return info
 
 
-def build_plan(a, now_utc):
+def build_plan(a, now_utc, market="us"):
     info = gather(a)
-    cfg = read_config(a.config)
+    cfg = read_config(a.config, market=market)
     stop_text = a.stop
     if not stop_text:
         if info["setup"] != "orb":
@@ -580,25 +704,26 @@ def build_plan(a, now_utc):
         except ValueError:
             raise PlanError("date wants YYYY-MM-DD, not %r" % info["date"])
     else:
-        day = to_eastern(now_utc).date()
+        day = to_market_time(now_utc, market).date()
     entry_time = parse_clock(info["entry_time"], "the entry time") if info["entry_time"] else None
     atr = atr_n = None
     if stop_rule == "atr":
-        chart = load_chart(info["symbol"], info["interval"], day, a.offline)
-        bars = session_bars(chart, day, info["interval"], info["entry_bar"], parse_now(a.now) if a.now else None)
+        chart = load_chart(info["symbol"], info["interval"], day, a.offline, market=market)
+        bars = session_bars(chart, day, info["interval"], info["entry_bar"],
+                            parse_now(a.now, market=market) if a.now else None, market=market)
         if len(bars) < 3:
             raise PlanError("an atr stop needs at least 3 closed %s bars of %s on %s by the entry; found %d"
                             % (info["interval"], info["symbol"], day, len(bars)))
         atr, atr_n = atr_of(bars)
     c = compute(info["entry"], stop_rule, stop_param, target_rule, target_param, info["or_high"], info["or_low"],
-                atr, atr_n)
-    flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time)
+                atr, atr_n, market=market)
+    flat_by, flat_note = resolve_flat_by(day, a.flat_by, cfg, entry_time, market=market)
     orr = None
     if info["or_high"] is not None and info["or_low"] is not None:
         orr = {"high": float(cents(info["or_high"])), "low": float(cents(info["or_low"])),
                "minutes": int(info["or_minutes"] or 15)}
-    plan = {"created_by": "trader-exit", "symbol": info["symbol"], "side": "buy", "date": day.isoformat(),
-            "setup": info["setup"], "entry": float(c["entry"]),
+    plan = {"created_by": "trader-exit", "market": market, "symbol": info["symbol"], "side": "buy",
+            "date": day.isoformat(), "setup": info["setup"], "entry": float(c["entry"]),
             "entry_time": ampm(entry_time) if entry_time else None,
             "entry_bar": info["entry_bar"], "interval": info["interval"], "opening_range": orr,
             "stop": float(c["stop"]), "stop_rule": stop_rule, "stop_label": c["stop_label"],
@@ -618,13 +743,14 @@ def build_plan(a, now_utc):
                             % (ratio(c["reward_risk"]), num(D(mrr))))
     except PlanError:
         pass
-    today = to_eastern(now_utc).date()
+    today = to_market_time(now_utc, market).date()
     if day != today:
         warnings.append("This plan is for %s, not today (%s)." % (day.isoformat(), today.isoformat()))
     return plan, warnings
 
 
-def describe(plan):
+def describe(plan, market=None):
+    market = market or plan.get("market") or "us"
     day = datetime.date.fromisoformat(plan["date"])
     setup = {"orb": "opening-range breakout", "level": "close above a level"}.get(plan["setup"], plan["setup"])
     e = D(plan["entry"])
@@ -637,21 +763,25 @@ def describe(plan):
             when += " (bar %d)" % plan["entry_bar"]
     out = ["Exit plan: %s long, %s, %s on %s bars" % (
         plan["symbol"], day.strftime("%a %Y-%m-%d"), setup, "5-minute" if plan["interval"] == "5m" else "1-minute")]
-    out.append("  Entry         %s%s" % (money(plan["entry"]), when))
-    out.append("  Stop          %s  %s%s" % (money(plan["stop"]), plan["stop_label"],
+    out.append("  Entry         %s%s" % (money(plan["entry"], market), when))
+    out.append("  Stop          %s  %s%s" % (money(plan["stop"], market), plan["stop_label"],
                                              (": " + plan["stop_detail"]) if plan.get("stop_detail") else ""))
-    out.append("  Target        %s  %s" % (money(plan["target"]), plan["target_label"]))
-    out.append("  Risk a share  %s (%s%% of the entry)" % (money(plan["risk_per_share"]), pct))
+    out.append("  Target        %s  %s" % (money(plan["target"], market), plan["target_label"]))
+    out.append("  Risk a share  %s (%s%% of the entry)" % (money(plan["risk_per_share"], market), pct))
     out.append("  Reward:risk   %s" % ratio(plan["reward_risk"]))
-    out.append("  Flat by       %s ET, win or lose: no overnight hold" % plan["flat_by"])
+    out.append("  Flat by       %s %s, win or lose: no overnight hold" % (plan["flat_by"], tz_label(market)))
     out.append("Set before the entry. If price hits the stop, you are out; never move it further away.")
     out.append(NOTE)
     return out
 
 
 def cmd_plan(a):
-    now = parse_now(a.now)
-    plan, warnings = build_plan(a, now)
+    market = a.market
+    if not market and not a.symbol:
+        market = peek_market(a.from_path or "trader/entry.json")
+    market = market or DEFAULT_MARKET
+    now = parse_now(a.now, market=market)
+    plan, warnings = build_plan(a, now, market=market)
     if a.write:
         d = os.path.dirname(a.write)
         if d:
@@ -662,7 +792,7 @@ def cmd_plan(a):
     if a.json:
         print(json.dumps(dict(plan, warnings=warnings), indent=2))
         return 0
-    for line in describe(plan):
+    for line in describe(plan, market=market):
         print(line)
     for w in warnings:
         print("Note: " + w)
@@ -680,21 +810,32 @@ def cmd_show(a):
     for k in ("symbol", "date", "entry", "stop", "target", "risk_per_share", "reward_risk", "flat_by"):
         if plan.get(k) is None:
             raise PlanError("%s is missing %r: make a new plan with exit.py plan --write" % (a.plan, k))
+    market = a.market or (plan.get("market") if plan.get("market") in ("in", "us") else None) or DEFAULT_MARKET
     if a.json:
         print(json.dumps(plan, indent=2))
         return 0
-    for line in describe(dict({"setup": "orb", "interval": "5m", "stop_label": "", "target_label": ""}, **plan)):
+    for line in describe(dict({"setup": "orb", "interval": "5m", "stop_label": "", "target_label": ""}, **plan),
+                         market=market):
         print(line)
-    today = to_eastern(parse_now(a.now)).date().isoformat()
+    today = to_market_time(parse_now(a.now, market=market), market).date().isoformat()
     if plan["date"] != today:
         print("Note: this plan is for %s, not today (%s)." % (plan["date"], today))
     return 0
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     ap = argparse.ArgumentParser(description="Exit Planner (trader-exit): the stop and target before the entry.")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("plan", help="set the stop and target")
+    p.add_argument("--market", choices=("in", "us"), default=None,
+                   help="market profile: in (NSE/BSE, IST, default) or us (NYSE, ET); inherits entry.json if omitted")
     p.add_argument("--from", dest="from_path", metavar="PATH", help="entry.json to plan from (default trader/entry.json)")
     p.add_argument("--symbol")
     p.add_argument("--entry", type=float, help="entry price (or a plan-ahead price with --from)")
@@ -703,20 +844,22 @@ def main(argv=None):
     p.add_argument("--or-minutes", type=int, default=15)
     p.add_argument("--setup", choices=["orb", "level"])
     p.add_argument("--date", help="session date YYYY-MM-DD (default: the entry's, or today)")
-    p.add_argument("--time", help="entry time, e.g. 10:15 AM")
+    p.add_argument("--time", help="entry time, e.g. 09:35 AM")
     p.add_argument("--entry-bar", type=int)
     p.add_argument("--interval", choices=["5m", "1m"])
     p.add_argument("--side", default="buy", choices=["buy", "long", "sell", "short"], help="v2: buy only")
     p.add_argument("--stop", help="or-mid (orb default), or-low, price:X, pct:X, atr:K")
     p.add_argument("--target", help="2R (default), 1R, 1.5R, price:X")
-    p.add_argument("--flat-by", help="HH:MM New York (default: config flat_by, 15:55)")
+    p.add_argument("--flat-by", help="HH:MM market local time (default: config flat_by, 15:15 IST / 15:55 ET)")
     p.add_argument("--config", default="trader/config.json")
     p.add_argument("--offline", metavar="PATH", help="saved Yahoo chart JSON for an atr stop")
-    p.add_argument("--now", help='pretend it is this New York time, e.g. "2026-10-19 10:15"')
+    p.add_argument("--now", help='pretend it is this market local time, e.g. "2026-10-19 09:35"')
     p.add_argument("--write", nargs="?", const="trader/plan.json", metavar="PATH",
                    help="save the plan (default trader/plan.json)")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("show", help="print the current plan")
+    p.add_argument("--market", choices=("in", "us"), default=None,
+                   help="market profile: in or us (inherits plan.json if omitted)")
     p.add_argument("--plan", default="trader/plan.json")
     p.add_argument("--now")
     p.add_argument("--json", action="store_true")

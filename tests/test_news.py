@@ -20,6 +20,8 @@ def raw(name):
 
 def run(args):
     out, err = io.StringIO(), io.StringIO()
+    if "--market" not in args:
+        args = ["--market", "us"] + list(args)
     with redirect_stdout(out), redirect_stderr(err):
         code = news.main(args)
     return code, out.getvalue(), err.getvalue()

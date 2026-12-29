@@ -32,6 +32,9 @@ def tsla(**over):
 
 
 def run(argv):
+    argv = list(argv)
+    if argv and argv[0] in ("show", "approve", "decline", "result", "fill", "flatten", "log") and "--market" not in argv:
+        argv = [argv[0], "--market", "us"] + argv[1:]
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):
         code = ticket.main(argv)

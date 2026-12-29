@@ -12,7 +12,7 @@ description: >-
   TSLA", "has it broken out", "did it break the opening range", "entry
   signal", "time my entry", "check my watchlist", or after /trader-scanner
   and /trader-news, before /trader-exit.
-argument-hint: "[TICKER] [--setup orb|level] [--interval 5m|1m]"
+argument-hint: "[TICKER] [--setup orb|level] [--interval 5m|1m] [--market in|us]"
 ---
 
 # trader-entry
@@ -24,37 +24,45 @@ CLOSES above it is. Then it says the time and the price, writes them down for
 the Exit Planner, and stops. It never buys anything. Day trading loses most
 people money, and a clean signal does not change that.
 
+Default market is **India (`--market in`)** using IST (`UTC+05:30`), NSE/BSE
+symbols (`.NS` / `.BO`), INR (`₹`), regular hours `09:15-15:30 IST`, default
+opening range `09:15-09:30 IST`, `no_entries_before` `09:30`, `no_entries_after`
+`15:00`, and 2026-2027 NSE holidays. Pass `--market us` for the original US/NYSE
+behavior (`09:30-16:00 ET`).
+
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/entry.py" check TSLA                  # 15-minute opening range, 5-minute bars
-python3 "${CLAUDE_SKILL_DIR}/entry.py" check TSLA --write          # also save trader/entry.json
-python3 "${CLAUDE_SKILL_DIR}/entry.py" check TSLA --setup level --level 371.20
-python3 "${CLAUDE_SKILL_DIR}/entry.py" check TSLA --interval 1m --min-volume-x 1.5
-python3 "${CLAUDE_SKILL_DIR}/entry.py" watch TSLA --until 15:30    # one line per closed bar, stops on the trigger
-python3 "${CLAUDE_SKILL_DIR}/entry.py" watchlist                   # every hit in trader/watchlist.json
+python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE.NS                      # 15-min opening range (09:15-09:30 IST)
+python3 "${CLAUDE_SKILL_DIR}/entry.py" check RELIANCE.NS --write              # also save trader/entry.json
+python3 "${CLAUDE_SKILL_DIR}/entry.py" check TCS.NS --setup level --level 4000
+python3 "${CLAUDE_SKILL_DIR}/entry.py" watch RELIANCE.NS --until 15:00        # one line per closed bar
+python3 "${CLAUDE_SKILL_DIR}/entry.py" watchlist                              # every hit in trader/watchlist.json
+python3 "${CLAUDE_SKILL_DIR}/entry.py" check TSLA --market us --interval 1m --min-volume-x 1.5
 ```
 
-Other flags: `--or-minutes N` (default 15), `--json`, `--offline FILE` (a
-saved Yahoo chart JSON, `.json` or `.json.gz`, or a folder of
-`<TICKER>.json`), `--now "2026-10-19 10:15"` (New York time) to replay a day.
-`watch` with `--now` or `--offline` runs on a simulated clock and replays the
-day bar by bar without waiting.
+Other flags: `--market in|us` (default `in`), `--or-minutes N` (default 15),
+`--json`, `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`,
+or a folder of `<TICKER>.json`), `--now "2026-10-19 10:00"` (IST for `in`,
+New York time for `us`) to replay a day. `watch` with `--now` or `--offline`
+runs on a simulated clock and replays the day bar by bar without waiting.
 
 ## What it reads and writes
 
 | file | what |
 | --- | --- |
 | `trader/watchlist.json` | the scanner's hits (`hits[].symbol`), for `watchlist` |
-| `trader/config.json` | `no_entries_before` (09:45) and `no_entries_after` (15:30), New York time. Optional |
+| `trader/config.json` | `no_entries_before` (`09:30` IST / `09:45` ET) and `no_entries_after` (`15:00` IST / `15:30` ET). Optional |
 | Yahoo chart API | today's bars, `range=1d&interval=5m` (or `1m`): free, unofficial, can lag |
 | `trader/entry.json` | with `check --write`, or when `watch` triggers: symbol, setup, status, time, bar, price, level, opening range |
 
 ## The rule
 
-- **Opening range (orb).** The high and low of the first 15 minutes: the
-  9:30, 9:35 and 9:40 five-minute bars, or fifteen 1-minute bars. The level
-  to beat is the range high.
+- **Opening range (orb).** The high and low of the first 15 minutes:
+  `09:15`, `09:20`, and `09:25` five-minute bars in India (or `9:30`, `9:35`,
+  and `9:40` in `--market us`), or fifteen 1-minute bars. The level to beat
+  is the range high. Indian `.NS`, `.BO`, `^`, hyphens (`BAJAJ-AUTO.NS`),
+  and `&` (`M&M.NS`) are preserved intact in Yahoo requests.
 - **Level.** A price you give, like a 20-day high from `/trader-scanner`.
 - **The trigger** is the first completed bar after the range that CLOSES
   above the level. A wick above is not a trigger. A close exactly at the
@@ -67,11 +75,12 @@ day bar by bar without waiting.
 - **Volume, if you want it.** `--min-volume-x 1.5` also needs the trigger
   bar's volume at 1.5 times the range bars' average. The 9:30 bar holds the
   opening auction, so 1.0 is already strict.
-- **Time limits.** No entries before 9:45 or after 15:30 (config). On a 1:00
-  p.m. early close the cutoff moves up with the close, to 12:30.
+- **Time limits.** In India: no entries before `09:30 IST` or after `15:00 IST`
+  (config). In `--market us`: `09:45` to `15:30 ET` (moving to `12:30` on a
+  1:00 p.m. early close).
 - **What it says.** Waiting (and how far the last close is from the level),
-  triggered, expired, or no data. Before 9:30: not open yet. Before 9:45: the
-  range is still forming. Weekends and NYSE holidays: the market is closed.
+  triggered, expired, or no data. Weekends and exchange holidays (NSE/BSE for
+  `in`, NYSE for `us`): the market is closed.
 
 ## Steps
 

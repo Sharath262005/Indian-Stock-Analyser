@@ -1,216 +1,171 @@
-# The Day Trader skill
+# Indian Stock Analyser
 
-11 Claude skills for day trading: scan thousands of charts, track breaking news, time every entry and exit, and replay every outcome before you risk a dollar.
+An AI-powered Indian stock market analysis toolkit for NSE and BSE, built with Claude skills and Python.
 
-Free, MIT, no signup, no API key. The tools are plain Python that read free
-public data: Yahoo Finance charts, Nasdaq Trader's symbol lists, SEC EDGAR
-and the House Clerk.
+**Indian Stock Analyser** is an India-focused adaptation of [Day Trader Skill](https://github.com/Jakeschincariol/day-trader-skill) (MIT License). It pairs a live Indian-market web dashboard and REST API (`app.py` and `dashboard.html`) with a modular suite of 11 Claude trading skills (`trader-*`).
 
-One scans thousands of charts for setups. Another tracks breaking news on
-every stock you watch. One watches a setup bar by bar and tells you the moment
-to get in, and another sets your stop and your target before you do. And the
-craziest one is the Time Machine: before you risk a dollar, it replays the
-rest of the session 10,000 times from the stock's own recent bars, plus every
-past day the same setup fired, and tells you the honest odds.
+> **Current Project Status:** The Indian-market web dashboard (`app.py` + `dashboard.html`) is implemented for NSE/BSE stocks, IST timings, Indian news RSS feeds, Monte Carlo simulation, and SQLite watchlists/notes. The 11 inherited `trader-*` skill directories are undergoing a skill-by-skill technical audit and Indian-market adaptation (see the module status table below).
 
-And no trade goes through until you say yes. Nothing in this pack can place
-an order on its own. Paper trading is the default.
+---
 
-> **Looking for the original Trader skill?** Copy an investor's 13F, the
-> stock screener, tax lots and rebalancing live in
-> [github.com/Jakeschincariol/trader-skill](https://github.com/Jakeschincariol/trader-skill).
-> This repo is its day-trading sequel: the Trader skill v2.
+## Key Features
 
-## Install
+### Implemented Indian Market Web Dashboard (`app.py` + `dashboard.html`)
+- **Indian Market Indices & Live Quotes:** Tracks `NIFTY 50` (`^NSEI`), `BSE SENSEX` (`^BSESN`), `NIFTY BANK` (`^NSEBANK`), and `INDIA VIX` (`^INDIAVIX`), plus default NSE large-cap watchlist quotes (`RELIANCE.NS`, `TCS.NS`, `HDFCBANK.NS`, `INFY.NS`, etc.).
+- **NSE & BSE Stock Search:** Resolves company names or tickers (e.g., `Reliance`, `TCS`, `RELIANCE.NS`, `TCS.BO`) via Yahoo Finance India search (`region=IN&lang=en-IN`) with an offline directory fallback (`POPULAR_INDIA_STOCKS`, `CAP_BUCKETS`).
+- **IST Session Handling:** Tracks regular NSE/BSE market hours in Indian Standard Time (`09:15 - 15:30 IST`, Monday-Friday) and enforces the 2026-2027 `NSE_HOLIDAYS` list in both `ist_market_status()` and `_next_trading_dates()`.
+- **Technical Indicators & Performance:** Computes 20/50/200-day SMAs, Wilder's RSI(14), ATR(14), annualized volatility, 52-week range position, volume ratio vs. 20-day average, and 1W/1M/3M/6M/1Y returns.
+- **Monte Carlo Bootstrap Simulation:** Runs historical bootstrap path simulations (`compute_prediction`) across `intraday` (5-minute IST 75-bar sessions, falling back to 5-day daily if unavailable) and `5d`, `10d`, `15d`, or `30d` daily horizons, displaying target-first vs. stop-first probabilities, percentile cones, and ending-price histograms.
+- **Suggested NSE Opportunities & Buying/Selling Flow:**
+  - `Suggested Stocks` (`/api/india/suggestions`): Quantitative technical + 15-day bootstrap screener across 24 liquid NSE stocks.
+  - `Most Bought & Sold` (`/api/india/movers`): High-volume gainer/decliner proxy across Large Cap, Mid Cap, Small Cap, and Penny Stock (< ₹100) NSE buckets for 1-day and 5-day timeframes.
+- **Indian Financial News Aggregator (`/api/india/news`):** Pulls Google News India RSS, Bing News India RSS, and Yahoo Finance India RSS, deduplicates stories, tags themes (`earnings`, `rbi_macro`, `sebi_reg`, `deal_mna`, `orders`, `capital`, `analyst`, `leadership`, `risk`), and summarizes sentiment and bullet points.
+- **Persistent Watchlist & Per-Stock Notes (`/api/india/watchlist`, `/api/india/stock-notes`):** SQLite-backed (`DB_PATH` / `DATA_DIR` / `/data/analyser.db` / `trader/analyser.db`) storage for buy limits, sell targets, stop losses, planned quantities, and analysis notes, with JSON export/import and 4 UI themes (*Emerald Dark*, *Royal Plum*, *Carbon Slate*, *Daylight Clean*).
+- **Health & Connectivity Monitoring (`/healthz`, `/api/india/status`):** Reports uptime, storage path, IST market state, and live upstream reachability probes.
 
-Paste this into Claude:
+---
 
-```
-https://github.com/Jakeschincariol/day-trader-skill
+## Dashboard Views & Screenshots
 
-install skill
-```
+The web UI in `dashboard.html` provides 7 tabs:
+1. **Stock Details & Forecast** - Indices strip, price/technical snapshot, interactive SVG prediction cone & histogram, per-stock notes, top screened ideas, and stock news.
+2. **My Watchlist & Notes** - Saved Indian stocks with live price comparisons against buy limits, sell targets, and stop losses, plus JSON export/import.
+3. **Most Bought & Sold** - Volume-weighted gainers/decliners segmented by Large Cap, Mid Cap, Small Cap, and Penny Stocks.
+4. **Suggested Stocks** - 15-day technical + Monte Carlo opportunity screener table.
+5. **India News** - Searchable Indian business and stock market news digest.
+6. **NSE Watchlist** - Quick-click table of default NIFTY large-cap stocks.
+7. **System Status** - Server health, SQLite database metrics, and live upstream API probes.
 
-Or as a plugin, in Claude Code:
+*(Screenshots will be added in `docs/screenshots/` after UI verification.)*
 
-```
-/plugin marketplace add Jakeschincariol/day-trader-skill
-/plugin install day-trader-skill@day-trader-skill
-```
+---
 
-Claude Code namespaces plugin skills, so installed as a plugin they show up as
-`/day-trader-skill:trader-scanner` and so on. Copy the folders instead if you want
-plain `/trader-scanner`:
+## NSE / BSE Market Support
+
+- **NSE symbols:** `.NS` suffix (e.g., `RELIANCE.NS`, `TCS.NS`, `INFY.NS`, `HDFCBANK.NS`, `ETERNAL.NS`, `HAL.NS`)
+- **BSE symbols:** `.BO` suffix (e.g., `RELIANCE.BO`, `TCS.BO`)
+- **Indices:** `^NSEI` (NIFTY 50), `^BSESN` (BSE SENSEX), `^NSEBANK` (NIFTY BANK), `^INDIAVIX` (INDIA VIX)
+- **Session hours:** `09:15 - 15:30 IST` (`UTC+05:30`)
+- **Currency:** Indian Rupee (`₹` / `INR`)
+
+---
+
+## Technology Stack
+
+- **Backend:** Python 3.8+ standard library (`http.server`, `urllib`, `sqlite3`, `xml.etree.ElementTree`, `concurrent.futures`, `json`), WSGI-compatible via `gunicorn>=21.2.0` ([requirements.txt](requirements.txt))
+- **Frontend:** Vanilla HTML, CSS, JavaScript, and inline SVG charts ([dashboard.html](dashboard.html))
+- **Storage:** SQLite (`analyser.db`) + local JSON artifacts in `trader/`
+- **Deployment Config:** [Procfile](Procfile) and [render.yaml](render.yaml) (configured for Gunicorn `gthread` worker)
+
+---
+
+## Installation & Usage
+
+### 1. Clone the repository
 
 ```bash
-git clone https://github.com/Jakeschincariol/day-trader-skill.git
-cp -r day-trader-skill/trader-* ~/.claude/skills/
+git clone https://github.com/Sharath262005/Indian-Stock-Analyser.git
+cd Indian-Stock-Analyser
 ```
 
-Project-local instead of global: copy the same folders into your repo's
-`.claude/skills/`. No Claude Code at all? Paste any single `SKILL.md` at the
-top of a chat and it runs as a mode. You lose the Python tools, but the method
-works.
+### 2. Run the Indian Stock Dashboard locally
 
-The tools need Python 3.8 or newer. Nothing to pip install. The SEC tools
-(news filings, the analyst) ask you to identify yourself: put your name and
-email in `trader/config.json` (`"sec_user_agent": "Your Name you@example.com"`)
-or in the `SEC_USER_AGENT` environment variable.
+Python 3.8+ is required. The local development server uses only the Python standard library:
 
-## The eleven
+```bash
+python app.py
+```
 
-| command | job | what it does |
+By default, the server starts at `http://127.0.0.1:8000`.
+
+Optional environment variables:
+- `PORT` - HTTP listen port (defaults to `8000`; when set, binds to `0.0.0.0`)
+- `APP_HOST` - Explicit bind host override
+- `DB_PATH` - Custom SQLite database file path
+- `DATA_DIR` - Directory for `analyser.db` (if `/data` is writable, `app.py` uses `/data/analyser.db`, else `trader/analyser.db`)
+
+### 3. Production startup (Render / Gunicorn)
+
+```bash
+pip install -r requirements.txt
+gunicorn --worker-class gthread --workers 1 --threads 16 --timeout 120 --bind 0.0.0.0:${PORT:-8000} app:app
+```
+
+### 4. Using as Claude Skills
+
+Copy the `trader-*` directories into your global or project-local Claude skills folder:
+
+```bash
+cp -r trader-* ~/.claude/skills/
+```
+
+Or copy into `<your-project>/.claude/skills/`.
+
+For India paper-trading defaults (`₹` limits, `IST` hours, `"broker": "paper"`), copy `trader-budget/config.india.example.json` to `trader/config.json`.
+
+> **PowerShell tip:** In Windows PowerShell, wrap symbols containing `&` in double quotes (for example, `python trader-alerts/alerts.py quote RELIANCE.NS "M&M.NS"`).
+
+### 5. Running Offline Tests
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+*(Run the command above after pulling or modifying files; all 9 India-adapted skills and `app.py` holiday tests passed locally, with `test_root_matches_the_reel` updated to ignore Python's `__pycache__` folder.)*
+
+---
+
+## Individual Skill Modules & Audit Status
+
+The repository includes 11 modular skills inherited from `day-trader-skill`. Below is each module's role and its current adaptation status for Indian markets:
+
+| Skill | Role | Current Status |
 | --- | --- | --- |
-| `/trader-scanner` | Chart Scanner | Scans thousands of charts for setups: opening-range breakouts, flags, oversold bounces. |
-| `/trader-news` | News Monitor | Tracks breaking news on every stock you watch and flags what moves it. |
-| `/trader-entry` | Entry Timer | Watches a setup bar by bar and tells you the moment to get in. |
-| `/trader-exit` | Exit Planner | Sets your stop and your target before you enter, so you know when to get out. |
-| `/trader-timemachine` | Time Machine | Replays every possible outcome of a trade before you risk a dollar: 10,000 simulated sessions plus every past time the setup fired. |
-| `/trader-risk` | Risk Manager | Checks every trade against your limits and stops anything over them. |
-| `/trader-budget` | Budget Manager | Sizes every position to your budget and your max loss per trade. |
-| `/trader-broker` | Order Executor | Sends approved orders to your broker, paper trading by default, never without your yes. |
-| `/trader-alerts` | Price Alerts | Rings when a price, a stop or the opening bell hits. |
-| `/trader-analyst` | Earnings Analyst | Reads earnings reports and sums up what changed. |
-| `/trader-pelosi` | Pelosi Tracker | Reads Congress's stock-trade disclosures the minute they are filed. |
+| `/trader-scanner` | Chart & Opening-Range Breakout (ORB) scanner (`trader-scanner/scan.py`) | **Adapted for India (Verified Offline + Live NSE/Yahoo Daily & 5m ORB)** - Defaults to `--market in` (NSE `EQUITY_L.csv` + `--builtin` starter fallback, IST `09:15-15:30`, 2026-2027 NSE holidays, INR `₹`, `.NS`/`.BO` preserved); supports `--market us` for upstream parity. |
+| `/trader-news` | Watchlist news & filing monitor (`trader-news/news.py`) | **Adapted for India (Verified Offline + Live)** - Defaults to `--market in` (Google/Bing/Yahoo India RSS, IST, INR `₹`, SEBI/RBI/NSE/BSE tags, noise filtering, `.NS`/`.BO` preserved, SEC skipped unless `--sec`); supports `--market us` for upstream parity. |
+| `/trader-entry` | Bar-by-bar entry trigger watcher (`trader-entry/entry.py`) | **Adapted for India (Verified Offline + Live NSE 5m)** - Defaults to `--market in` (IST `09:15-15:30`, 2026-2027 NSE holidays, INR `₹`, `.NS`/`.BO` preserved, `09:30` OR end, `15:00` cutoff); supports `--market us` for upstream parity. |
+| `/trader-exit` | Stop-loss and R-multiple exit planner (`trader-exit/exit.py`) | **Adapted for India (Verified Offline + Live NSE ATR)** - Defaults to `--market in` (IST `09:15-15:30`, 2026-2027 NSE holidays, INR `₹`, `.NS`/`.BO` preserved, `flat_by: 15:15` IST, `₹0.01` rounding); inherits `market` from `entry.json`/`plan.json` and supports `--market us` for upstream parity. |
+| `/trader-timemachine` | Monte Carlo & historical pattern replay (`trader-timemachine/timemachine.py`) | **Adapted for India (Verified Offline + Live NSE 60d Replay)** - Defaults to `--market in` (75 five-minute bars, accepts 73-74 bar Yahoo NSE sessions without fabricating missing closing slots, IST `09:15-15:30`, INR `₹`, `.NS`/`.BO`/`&`/`^` preserved); inherits `market` from `plan.json`/`timemachine.json` and supports `--market us` (exact 78 bars, ET) for upstream parity. |
+| `/trader-risk` | Pre-trade risk & daily loss gate (`trader-risk/check.py`) | **Adapted for India (Verified Offline)** - Defaults to `--market in` (IST `09:30-15:00` window, 2026-2027 NSE holidays, `₹` limits `*_inr`, `.NS`/`.BO`/`&`/`-` tickers, FINRA `pdt_guard` ignored with warning); inherits `market` from `orders.json` and supports `--market us` for upstream parity. |
+| `/trader-budget` | Position sizing calculator (`trader-budget/size.py`) | **Adapted for India (Verified Offline)** - Defaults to `--market in` (INR `₹` limits `*_inr`, whole shares only, `IST`, `config.india.example.json`); inherits `market` from `plan.json`, writes `"market"` into `orders.json` for `/trader-risk`, and supports `--market us` for upstream parity. |
+| `/trader-broker` | Manual confirmation & order ticket builder (`trader-broker/ticket.py`) | **Paper Tickets Adapted for India (Verified Offline); Live Brokers US-Only** - Defaults to `--market in` (`₹`, `IST`, `flat_by: 15:15`, `"broker": "paper"` local log only, `.NS`/`.BO`/`&`/`-` in `parse_yes`); live Alpaca/IBKR connectors are US-only (`--market us`) and no Indian broker connector (e.g. Zerodha/Upstox/Dhan) is included. |
+| `/trader-alerts` | Price, stop, target, and bell alerts (`trader-alerts/alerts.py`) | **Adapted for India (Verified Offline + Live Clock/Yahoo Quote)** - Defaults to `--market in` (NSE `09:15-15:30 IST`, 2026-2027 NSE holidays, `flat_by: 15:15`, INR `₹`, `.NS`/`.BO`/`^`/`&` preserved, Yahoo only); inherits `market` from `plan.json`/`alerts.json` and supports `--market us` for upstream parity. |
+| `/trader-analyst` | Fundamental & earnings analyzer (`trader-analyst/facts.py`) | **US-Only Upstream** - Reads SEC EDGAR XBRL/10-Q/8-K feeds; not applicable to NSE/BSE filings without replacement. |
+| `/trader-pelosi` | US Congress STOCK Act PTR tracker (`trader-pelosi/ptr.py`) | **US-Only Upstream** - Reads US House Clerk PTR PDFs; not applicable to Indian markets. |
 
-## How to use it
+---
 
-Everything lands in a `trader/` folder in your project, and each skill reads
-what the last one wrote:
+## Data-Source Limitations
 
-```
-scanner -> news -> entry -> exit -> timemachine -> budget -> risk -> broker   (one trade)
-alerts: stop, target, flat by the close                                       (while it is open)
-news / analyst / pelosi                                                        (on a schedule)
-```
+- **Not Exchange-Grade Real-Time Data:** Stock prices, intraday 5-minute bars, and search results are fetched from free, unofficial public Yahoo Finance endpoints (`query1`/`query2.finance.yahoo.com`). Data can be delayed, incomplete, temporarily unavailable, or rate-limited (`HTTP 429`). Do not market or rely on this data as real-time NSE/BSE exchange feeds.
+- **News Feeds:** Headlines come from public RSS feeds (Google News India, Bing News India, Yahoo Finance India). Automated sentiment tags and bullet summaries are heuristic keyword filters, not verified financial journalism.
+- **Market Calendar (`app.py` and CLI skills):** `ist_market_status()`, `_next_trading_dates()`, and the adapted CLI skills enforce the 26-entry 2026-2027 `NSE_HOLIDAYS` calendar (including the `2027-10-29` Diwali Laxmi Pujan special Muhurat notice). Outside 2026-2027, `calendar_known` reports `false` until updated.
+- **No Live Indian Broker Execution:** `trader-broker` supports local paper-ticket logging for India (`"broker": "paper"`). Live connectors (Alpaca/IBKR) in this repository are US-only; no Zerodha, Upstox, Dhan, or Angel One integration is included.
+- **Plugin Manifest Compatibility (`.claude-plugin/`):** `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` remain aligned with the upstream `day-trader-skill` contract verified by `tests/test_repo.py`. For separate distribution (such as an Agensi free listing), package only the India-adapted skill folders (excluding US-only `trader-analyst` and `trader-pelosi`).
+- **Simulations:** The Monte Carlo bootstrap in `app.py` samples from the stock's own recent historical bars; it cannot anticipate earnings shocks, corporate actions, regulatory halts, or macro events.
 
-An example, the trade in the reel: Tesla, Monday October 19 2026, real data.
+---
 
-1. **`/trader-scanner`** at 10:15 AM ET: of the 231 charts in the reel's
-   scan, 42 had closed above their 15-minute opening range. TSLA is one: range 354.47 to 362.18,
-   the 10:10 candle closed at 364.18, 0.55 % over the top.
-2. **`/trader-news`**: the morning's TSLA headlines, in New York time
-   ("Tesla-SpaceX Merger Mania Strikes Wall Street Ahead of Earnings", 8:04,
-   tagged earnings and deal). Tesla reports this week: a day trade is out
-   before the close, so it is not exposed to the report.
-3. **`/trader-entry`** watched TSLA bar by bar. At 10:12 it said waiting (the
-   10:10 bar was still forming). At 10:15 it said triggered: the first
-   5-minute close above the range, 364.18.
-4. **`/trader-exit`** set the plan before the entry: stop at the range's
-   midpoint, 358.32, so 5.86 a share at risk; target one times that risk,
-   370.04; flat by 3:55 PM either way.
-5. **`/trader-timemachine`** replayed the rest of the day 10,000 times, each
-   5-minute candle drawn from TSLA's own candles at that time of day over the
-   previous 59 sessions (seed 19, so anyone can repeat it): target first
-   29.4 %, stop first 25.5 %, still open at the close 45.1 %. It also re-ran
-   the same rule on those 59 real sessions: it fired 33 times, 13 hit the
-   target, 15 the stop, 5 neither. Its verdict: close to a coin flip. That is
-   the point of looking before you risk a dollar.
-6. **`/trader-budget`** with a $5,000 account and a $50 max loss per trade:
-   50 / 5.86 = 8 shares ($2,913.44). If the stop fills at 358.32, the loss is
-   $46.88. It writes one bracket order: buy 8 TSLA, stop-loss 358.32,
-   take-profit 370.04.
-7. **`/trader-risk`** checks it against your limits: the max loss, the daily
-   loss limit, trades per day, reward to risk, the entry window, position
-   size and cash. PASS or BLOCK, with the reason.
-8. **`/trader-broker`** shows you the ticket in plain words. You type yes for
-   that exact order. Claude calls your brokerage connector (Alpaca's MCP
-   server, paper account by default), and Claude's own "Allow once / Deny"
-   card asks you one more time.
-9. **`/trader-alerts`** rings on the stop, the target and at 3:55 PM to
-   flatten whatever is still open.
+## Credits and Attribution
 
-## The tools
+This project is an India-focused adaptation of [Day Trader Skill](https://github.com/Jakeschincariol/day-trader-skill), originally created by Jake Schincariol and released under the MIT License.
 
-All standard-library Python. The data tools read public endpoints and are
-polite about it.
+The original project provided the foundation for the trading skills and architecture.
+Indian Stock Analyser adds India-specific market support, including NSE/BSE stock coverage, Indian market session handling, market search functionality, Indian news aggregation, and an additional interactive web dashboard.
 
-```bash
-python3 trader-scanner/scan.py universe                                # ~5,900 US stocks, Nasdaq Trader
-python3 trader-scanner/scan.py daily                                   # pre-market setups, whole universe
-python3 trader-scanner/scan.py orb --at 10:15                          # opening-range breakouts so far
-python3 trader-news/news.py --tickers TSLA --hours 12                  # headlines, 8-Ks, today's move
-python3 trader-entry/entry.py check TSLA --setup orb                   # waiting / triggered / expired
-python3 trader-entry/entry.py watch TSLA --every 30                    # bar by bar until it triggers
-python3 trader-exit/exit.py plan --stop or-mid --target 1R --write     # -> trader/plan.json
-python3 trader-timemachine/timemachine.py run --write                  # 10,000 replays + the history
-python3 trader-budget/size.py --write                                  # -> trader/orders.json
-python3 trader-risk/check.py                                           # PASS / BLOCK per order
-python3 trader-broker/ticket.py show                                   # the tickets, READY or not
-python3 trader-alerts/alerts.py add --from-plan                        # stop, target, flat by close
-python3 trader-alerts/alerts.py check                                  # rings what hit, once
-python3 trader-analyst/facts.py TSLA                                   # quarters, growth, EPS
-python3 trader-pelosi/ptr.py index --member pelosi                     # her PTRs this year
-```
+Original copyright and MIT License notices are retained in accordance with the license.
 
-```bash
-python3 -m unittest discover -s tests -v
-```
+- **Original project:** https://github.com/Jakeschincariol/day-trader-skill
+- **Modified project:** https://github.com/Sharath262005/Indian-Stock-Analyser
 
-The tests run offline, on fixtures cut from real data: TSLA's 5-minute bars
-for the 60 days to October 19 2026, the 10:15 AM opening-range scan, Yahoo's
-TSLA headlines that morning, the House Clerk's 2026 index, real PTR text and
-real XBRL facts. They reproduce every number in the example above.
+---
 
-## Fine print
+## License
 
-**Not financial advice.** This is software that reads public data and does
-arithmetic. It does not know your situation and it cannot see the future.
-Most people who day trade lose money. You can lose money. Decide for
-yourself, and talk to a licensed professional if you need advice.
+Released under the **MIT License**. See [LICENSE](LICENSE) for full terms, retaining the original copyright notice of Jake Schincariol alongside copyright for the Indian-market additions.
 
-**No trade goes through until you say yes.** Only `/trader-broker` can lead to
-an order, and only after `/trader-risk` passes that exact order and you type
-yes for it in the chat. Set your brokerage tool to "Needs approval" in Claude
-(Customize, Connectors, tool permissions), never "Always allow", so Claude's
-own "Allow once / Deny" card is a second check. No options, margin, short
-selling or leverage unless you turn them on.
+---
 
-**Paper first.** `"paper": true` is the default in `config.example.json`, and
-Alpaca's MCP server defaults to its paper account. Keys live in environment
-variables, never in the chat.
+## Financial Risk Disclaimer
 
-**The Time Machine is a simulation, not a prediction.** It is built from the
-stock's own last 60 days of 5-minute bars. The future can do things those 60
-days never did: an earnings report, a halt, a headline. Treat its odds as a
-reality check, never as a promise.
-
-**A stop is a plan, not a guarantee.** In a fast market or across a gap, a
-stop order can fill well past its price. The max loss shown is the loss at
-the stop price.
-
-**The data is free and unofficial.** Yahoo Finance's chart endpoint is not an
-official API: it can lag, change or rate-limit you. The scanner and the entry
-timer read 1-minute or 5-minute bars, not every tick. Check anything that
-matters against your broker before you act on it.
-
-**Day-trading rules.** FINRA removed the $25,000 pattern-day-trader minimum
-on June 4, 2026 (Regulatory Notice 26-10), and brokers may phase the change
-in until October 20, 2027, so yours may still apply the old rule. If it does,
-set `"pdt_guard": true` and `/trader-risk` counts your day trades.
-
-**Congress's trades are public, not inside information.** Members must disclose
-trades over $1,000 within 45 days (the STOCK Act). The Pelosi skill reads those
-public filings the minute they post.
-
-**Taxes.** Day-trading gains are short-term gains, and frequent trading makes
-wash sales likely. Nothing here is tax advice.
-
-## Files
-
-```
-trader-scanner/     SKILL.md, scan.py
-trader-news/        SKILL.md, news.py
-trader-entry/       SKILL.md, entry.py
-trader-exit/        SKILL.md, exit.py
-trader-timemachine/ SKILL.md, timemachine.py
-trader-risk/        SKILL.md, check.py
-trader-budget/      SKILL.md, size.py, config.example.json, targets.example.json
-trader-broker/      SKILL.md, ticket.py, claude_desktop_config.example.json
-trader-alerts/      SKILL.md, alerts.py, alerts.example.json
-trader-analyst/     SKILL.md, facts.py, metrics.example.json
-trader-pelosi/      SKILL.md, ptr.py
-tests/              unittest suite + offline fixtures
-```
-
-MIT. Made by [Jake Schincariol](https://opusjake.ai).
+**Not Financial Advice.** This software is provided solely for educational, research, and technical-analysis purposes. Nothing in this repository - including screener scores, Monte Carlo probabilities, technical indicators, news summaries, or watchlist tools - constitutes investment advice, a buy/sell recommendation, or a guarantee of future returns. Trading and investing in equities (especially intraday trading) carry substantial risk of financial loss. Always verify market data independently with your broker or official exchange sources and consult a SEBI-registered financial advisor before making investment decisions.

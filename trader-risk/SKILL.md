@@ -29,11 +29,22 @@ keep each loss and each day's losses small. They do not make a trade win.
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/check.py"                           # trader/ files; writes trader/state/risk.json
+python3 "${CLAUDE_SKILL_DIR}/check.py"                                      # trader/ files; defaults to India IST/INR (inherits orders.json market)
 python3 "${CLAUDE_SKILL_DIR}/check.py" --json
-python3 "${CLAUDE_SKILL_DIR}/check.py" --no-write                # look without recording
-python3 "${CLAUDE_SKILL_DIR}/check.py" --now "2026-10-19 10:15"  # pin the clock (New York time)
+python3 "${CLAUDE_SKILL_DIR}/check.py" --no-write                           # look without recording
+python3 "${CLAUDE_SKILL_DIR}/check.py" --now "2026-10-19 09:35"             # pin the clock (IST for in, New York for us)
+python3 "${CLAUDE_SKILL_DIR}/check.py" --market us --now "2026-10-19 10:15" # original US/NYSE/ET mode
 ```
+
+Default market is India (`--market in`: NSE/BSE `09:15-15:30 IST`, 2026-2027
+NSE holidays, default window `09:30-15:00 IST`, `flat_by` `15:15`, INR `₹`
+limits `min_order_inr: 100`, `max_order_inr: 50000`, `max_loss_per_trade_inr:
+1000`, `max_daily_loss_inr: 3000`, `.NS`/`.BO`/`&`/`-` tickers accepted). In
+India mode, the shipped default US `trader/config.json` (with `*_usd` keys and
+no `"market": "in"`) is ignored, and US FINRA `pdt_guard` is ignored with a
+warning if enabled. NSE/BSE cash equities trade whole shares (no fractional
+notional orders). When `--market` is omitted, `check.py` inherits `"market"`
+from `trader/orders.json`. Pass `--market us` for original NYSE/ET rules.
 
 ## What it reads and writes
 

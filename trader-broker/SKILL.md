@@ -20,30 +20,47 @@ argument-hint: "[order number]"
 # trader-broker
 
 The Order Executor is the only skill in this pack that can lead to a real
-order, so it is the strictest. An order reaches the market only after three
-separate gates, every time, for every order:
+order, so it is the strictest. An order reaches the market (or is logged as a
+paper ticket in India mode) only after three separate gates, every time, for
+every order:
 
 1. **trader-risk passed this exact order today** (matched by fingerprint).
 2. **The user typed an explicit yes for this one order** in the chat.
-3. **The user clicked Allow once** on Claude's own permission card, which
-   appears because the order tool is set to "Needs approval".
+3. **The user clicked Allow once** on Claude's own permission card (for US
+   live/paper connectors set to "Needs approval").
 
 Two yeses from the user, one PASS from the rules. No yes, no order.
+
+## India paper-ticket mode (default)
+
+- Default market is India (`--market in`, or inherited from `trader/orders.json`,
+  `trader/plan.json`, or `trader/state/risk.json`): INR (`₹`), IST (`UTC+05:30`),
+  default `flat_by` `15:15 IST`, and local paper-ticket logging (`"broker": "paper"`).
+- **No live Indian broker connector is included.** Connectors for Zerodha,
+  Upstox, Dhan, or Angel One are not shipped here. The Alpaca and Interactive
+  Brokers setups below are **US-only** (`--market us`).
+- `parse_yes` accepts NSE/BSE ticker symbols including suffixes, hyphens, and
+  ampersands (e.g. `RELIANCE.NS`, `BAJAJ-AUTO.NS`, `M&M.NS`, `TCS.BO`). In
+  PowerShell, quote tickers containing `&` (e.g. `"M&M.NS"`).
+- If `trader/config.json` contains shipped US defaults (`*_usd`), India mode
+  ignores it; copy `trader-budget/config.india.example.json` to
+  `trader/config.json` for INR paper settings.
 
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" show                     # every ticket, READY or not
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" approve --index 1 --reply "yes"
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" result --index 1 --status placed --broker-id ID --filled-qty 8 --filled-price 364.20
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" fill --symbol TSLA --side sell --qty 8 --price 370.04
-python3 "${CLAUDE_SKILL_DIR}/ticket.py" flatten --symbol TSLA --qty 8
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" result --index 1 --status placed --filled-qty 38 --filled-price 1305.00
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" fill --symbol RELIANCE.NS --side sell --qty 38 --price 1322.00
+python3 "${CLAUDE_SKILL_DIR}/ticket.py" flatten --symbol RELIANCE.NS --qty 38
 python3 "${CLAUDE_SKILL_DIR}/ticket.py" log
 ```
 
 `ticket.py` never talks to a broker. It renders tickets, checks that a reply
 is a real yes for that order, builds the flatten ticket, and keeps the log in
-`trader/state/broker.json`. `--now "2026-10-19 10:15"` pins the clock (New York time).
+`trader/state/broker.json`. `--now "2026-10-19 10:15"` pins the clock (IST in
+India mode; New York time with `--market us`).
 
 ## What it reads and writes
 
@@ -55,7 +72,7 @@ is a real yes for that order, builds the flatten ticket, and keeps the log in
 | `trader/portfolio.json` | cash and shares, updated by `fill` and by `result --filled-qty` |
 | `trader/plan.json` | the flat-by time for `flatten` |
 
-## Setup A: Alpaca (official MCP server, Claude Desktop)
+## Setup A: Alpaca (US-only, official MCP server, Claude Desktop)
 
 Alpaca's own server is github.com/alpacahq/alpaca-mcp-server (MIT). It runs on
 the user's computer inside Claude Desktop. It is not in Claude's connector
@@ -124,7 +141,7 @@ gtc. After the entry fills, the stop-loss and the take-profit wait at the
 broker as two orders that cancel each other. They are day orders too, so they
 end at the close: one more reason to be flat by then.
 
-## Setup B: Interactive Brokers (connector in Claude's directory)
+## Setup B: Interactive Brokers (US-only, connector in Claude's directory)
 
 Interactive Brokers publishes a verified connector: claude.ai/directory/interactive-brokers
 (connector URL `https://api.ibkr.com/v1/api/mcp`). Add it from Customize >

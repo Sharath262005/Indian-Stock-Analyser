@@ -120,7 +120,7 @@ class TheReel(unittest.TestCase):
     def test_cli_writes_one_bracket_order(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "trader", "orders.json")
-            code, text, _ = run(["--plan", PLAN, "--config", CFG, "--portfolio", os.path.join(d, "none"),
+            code, text, _ = run(["--market", "us", "--plan", PLAN, "--config", CFG, "--portfolio", os.path.join(d, "none"),
                                  "--now", NOW, "--write", out])
             self.assertEqual(code, 0)
             self.assertIn("Size: 8 shares of TSLA = $2,913.44 at 364.18", text)
@@ -136,7 +136,7 @@ class TheReel(unittest.TestCase):
             self.assertEqual(doc["orders"][0]["plan"]["max_loss"], 46.88)
 
     def test_cli_json_and_limit(self):
-        code, text, _ = run(["--plan", PLAN, "--config", CFG, "--portfolio", "/nonexistent", "--now", NOW,
+        code, text, _ = run(["--market", "us", "--plan", PLAN, "--config", CFG, "--portfolio", "/nonexistent", "--now", NOW,
                              "--limit", "--json"])
         self.assertEqual(code, 0)
         out = json.loads(text)
@@ -155,7 +155,7 @@ class PlanRules(unittest.TestCase):
             with open(p, "w") as fh:
                 json.dump(plan(stop=300.0), fh)
             out = os.path.join(d, "orders.json")
-            code, text, _ = run(["--plan", p, "--config", CFG, "--portfolio", os.path.join(d, "none"),
+            code, text, _ = run(["--market", "us", "--plan", p, "--config", CFG, "--portfolio", os.path.join(d, "none"),
                                  "--now", NOW, "--write", out])
             self.assertEqual(code, 1)
             self.assertIn("No order:", text)
@@ -187,7 +187,7 @@ class PlanRules(unittest.TestCase):
             pp = os.path.join(d, "prices.json")
             with open(pp, "w") as fh:
                 json.dump(prices_doc(366.475), fh)
-            base = ["--plan", PLAN, "--config", CFG, "--portfolio", os.path.join(d, "none"), "--prices", pp, "--json"]
+            base = ["--market", "us", "--plan", PLAN, "--config", CFG, "--portfolio", os.path.join(d, "none"), "--prices", pp, "--json"]
             code, text, _ = run(base + ["--now", "2026-10-19 10:55"])
             out = json.loads(text)
             self.assertEqual((code, out["sizing"]["qty"], out["orders"]), (1, 6, []))
@@ -201,7 +201,7 @@ class PlanRules(unittest.TestCase):
             pf = os.path.join(d, "portfolio.json")
             with open(pf, "w") as fh:
                 json.dump({"cash": 1200, "positions": []}, fh)
-            out = json.loads(run(["--plan", PLAN, "--config", CFG, "--portfolio", pf, "--now", NOW, "--json"])[1])
+            out = json.loads(run(["--market", "us", "--plan", PLAN, "--config", CFG, "--portfolio", pf, "--now", NOW, "--json"])[1])
             self.assertEqual((out["sizing"]["qty"], out["sizing"]["bound_by"]), (1, "cash"))
 
     def test_bad_plans(self):
@@ -231,13 +231,13 @@ class PlanRules(unittest.TestCase):
         self.assertIsNone(size.bracket_order(s))
 
     def test_missing_plan_and_weights_only_flags(self):
-        code, _, err = run(["--plan", "/nonexistent/plan.json", "--config", CFG, "--now", NOW])
+        code, _, err = run(["--market", "us", "--plan", "/nonexistent/plan.json", "--config", CFG, "--now", NOW])
         self.assertEqual(code, 1)
         self.assertIn("no plan", err)
-        code, _, err = run(["--plan", PLAN, "--config", CFG, "--now", NOW, "--top", "2"])
+        code, _, err = run(["--market", "us", "--plan", PLAN, "--config", CFG, "--now", NOW, "--top", "2"])
         self.assertEqual(code, 1)
         self.assertIn("--weights", err)
-        code, _, err = run(["--plan", PLAN, "--config", CFG, "--now", "tomorrow"])
+        code, _, err = run(["--market", "us", "--plan", PLAN, "--config", CFG, "--now", "tomorrow"])
         self.assertEqual(code, 1)
         self.assertNotIn("Traceback", err)
 
@@ -356,16 +356,16 @@ class WeightsMode(unittest.TestCase):
             with open(c, "w") as fh:
                 json.dump(v1(), fh)
             out = os.path.join(d, "trader", "orders.json")
-            code, text, _ = run(["--targets", TARGETS, "--config", c, "--write", out])
+            code, text, _ = run(["--market", "us", "--targets", TARGETS, "--config", c, "--write", out])
             self.assertEqual(code, 0)
             self.assertIn("left idle", text)
             self.assertIn("require_stop", text)
             with open(out) as fh:
                 doc = json.load(fh)
             self.assertEqual([o["symbol"] for o in doc["orders"]], ["AAPL", "AXP", "GOOGL", "KO", "BAC"])
-            code, text, _ = run(["--targets", TARGETS, "--config", c, "--json"])
+            code, text, _ = run(["--market", "us", "--targets", TARGETS, "--config", c, "--json"])
             self.assertEqual(json.loads(text)["result"]["idle"], 0)
-            code, _, err = run(["--targets", "/nonexistent/targets.json", "--config", c])
+            code, _, err = run(["--market", "us", "--targets", "/nonexistent/targets.json", "--config", c])
             self.assertEqual(code, 1)
             self.assertIn("no weights file", err)
 

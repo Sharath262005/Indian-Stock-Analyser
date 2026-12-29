@@ -30,18 +30,26 @@ good-looking replay does not change that.
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run                    # trader/plan.json, 10,000 replays, seed 19
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run                    # trader/plan.json, 10,000 replays, seed 19 (defaults to India 75 bars, IST/INR)
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --write            # also save trader/timemachine.json
-python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --until 15:55      # end each replay at your flat-by time
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --until 15:15      # end each replay at India default flat-by
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --json
-python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --symbol TSLA --date 2026-10-19 \
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --symbol RELIANCE.NS --date 2026-10-19 \
+    --entry 1305 --stop 1296.50 --target 1313.50 --entry-time "9:35 AM"
+python3 "${CLAUDE_SKILL_DIR}/timemachine.py" run --market us --symbol TSLA --date 2026-10-19 \
     --entry 364.18 --stop 358.32 --target 370.04 --entry-time "10:15 AM"
 python3 "${CLAUDE_SKILL_DIR}/timemachine.py" chart --from           # ASCII fan chart of the saved run
 ```
 
+Default market is India (`--market in`: NSE/BSE, 75 five-minute bars from
+`09:15-15:30 IST`, INR `₹`, `.NS`/`.BO`/`&`/`^` preserved). When `--market` is
+omitted, `run` inherits `"market"` from `trader/plan.json` and `chart --from`
+inherits it from `trader/timemachine.json`. Pass `--market us` for the original
+NYSE/ET 78-bar profile (`09:30-16:00 ET`, US 1:00 p.m. early closes).
+
 Other flags: `--replays N`, `--seed N` (default 19), `--window N` (default 2
 bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
-`--now "2026-10-19 10:15"` (New York time) to pin the clock.
+`--now "2026-10-19 09:35"` (market local time) to pin the clock.
 
 ## What it reads and writes
 
@@ -53,10 +61,13 @@ bars), `--offline FILE` (a saved Yahoo chart JSON, `.json` or `.json.gz`),
 
 ## How it works
 
-1. **The pool.** It keeps only FULL sessions before the plan's date: all 78
-   five-minute bars, 9:30 to 4:00 New York time. Half days, gaps and today
-   are left out. Every bar becomes four ratios to the bar before it:
-   open, high, low and close over the previous close.
+1. **The pool.** It keeps only FULL sessions before the plan's date: 75
+   five-minute bars for India (9:15 to 3:30 IST; accepts 73-74 bar Yahoo NSE
+   sessions where the 15:20-15:30 IST closing bars are omitted and skips
+   missing slots without fabricating prices), or all 78 five-minute bars
+   for `--market us` (9:30 to 4:00 ET). Half days, gaps and today are left
+   out. Every bar becomes four ratios to the bar before it: open, high, low
+   and close over the previous close.
 2. **One replay.** Start at the entry price. For each bar left in the day,
    pick a past bar from the same time of day (plus or minus 2 bars) at
    random, and scale it to the current price. Bar by bar, it checks the stop
@@ -100,8 +111,8 @@ grid). A live in-progress bar is never used.
 
 1. Make sure `trader/plan.json` is today's plan from `/trader-exit`. If there
    is none, run that first, or pass the plan as flags.
-2. Run `timemachine.py run --write`. Add `--until 15:55` when the plan has a
-   flat-by time, so "neither" means still open at the time you would get out.
+2. Run `timemachine.py run --write`. Add `--until 15:15` (India) or `--until 15:55` (US)
+   when the plan has a flat-by time, so "neither" means still open at the time you would get out.
 3. Tell the user, in this order: the four odds, the median and the 5 to 95
    range of the price at the close, the average R, the history line, then the
    verdict line and any line under it exactly as printed. Say the seed.

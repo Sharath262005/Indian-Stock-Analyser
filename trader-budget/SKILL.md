@@ -27,14 +27,26 @@ loss small; it does not make a trade win.
 `${CLAUDE_SKILL_DIR}` below is this skill's folder (where this SKILL.md lives).
 
 ```bash
-python3 "${CLAUDE_SKILL_DIR}/size.py"                        # trader/plan.json + trader/config.json
-python3 "${CLAUDE_SKILL_DIR}/size.py" --write                # write trader/orders.json
-python3 "${CLAUDE_SKILL_DIR}/size.py" --limit --write        # a limit order at the plan's entry
-python3 "${CLAUDE_SKILL_DIR}/size.py" --limit 364.00 --json  # a limit order at 364.00
-python3 "${CLAUDE_SKILL_DIR}/size.py" --weights AAPL=40,KO=60 --config split.json   # weights mode, below
+python3 "${CLAUDE_SKILL_DIR}/size.py"                                    # trader/plan.json + trader/config.json (defaults to India IST/INR)
+python3 "${CLAUDE_SKILL_DIR}/size.py" --write                            # write trader/orders.json (includes "market")
+python3 "${CLAUDE_SKILL_DIR}/size.py" --limit --write                    # a limit order at the plan's entry
+python3 "${CLAUDE_SKILL_DIR}/size.py" --limit 1300.00 --json             # a limit order at 1300.00
+python3 "${CLAUDE_SKILL_DIR}/size.py" --weights RELIANCE.NS=40,TCS.NS=60 --config split.json
+python3 "${CLAUDE_SKILL_DIR}/size.py" --market us --now "2026-10-19 10:15" --write
 ```
 
-`--now "2026-10-19 10:15"` pins the clock (New York time). A plan for
+Default market is India (`--market in`: INR `₹`, IST `09:15-15:30`, whole
+shares only, `min_order_inr: 100`, `max_order_inr: 50000`,
+`max_loss_per_trade_inr: 1000`, `max_daily_loss_inr: 3000`, window
+`09:30-15:00 IST`, `flat_by: "15:15"`, `broker: "paper"`). Start an India
+config from `config.india.example.json` (`budget: 100000` INR); the shipped
+default US `trader/config.json` (with `*_usd` keys and no `"market": "in"`) is
+ignored in India mode. When `--market` is omitted, `size.py` inherits
+`"market"` from `trader/plan.json` and writes `"market"` into
+`trader/orders.json` so `/trader-risk` matches automatically. Pass `--market us`
+for original NYSE/ET/USD behavior (`config.example.json`).
+
+`--now "2026-10-19 09:35"` pins the clock (market local time). A plan for
 another day is refused: make a new one with trader-exit.
 
 ## What it reads and writes
