@@ -40,7 +40,7 @@ class Repo(unittest.TestCase):
 
     def test_root_matches_the_reel(self):
         root = {d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in ("__pycache__", ".vercel")}
-        required = {".claude-plugin", "LICENSE", "Procfile", "README.md", "api", "app.py",
+        required = {".claude-plugin", "LICENSE", "Procfile", "README.md", "app.py",
                     "dashboard.html", "render.yaml", "requirements.txt", "tests", "vercel.json"} | set(SKILLS)
         allowed = required | {"trader"}
         self.assertTrue(required.issubset(root), sorted(required - root))

@@ -88,25 +88,25 @@ class IndiaAppVercelSupport(unittest.TestCase):
             if old_data is not None:
                 os.environ["DATA_DIR"] = old_data
 
-    def test_normalize_vercel_path_restores_route_and_query(self):
-        path = os.path.join(ROOT, "api", "index.py")
-        prev = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec = importlib.util.spec_from_file_location("vercel_api_index", path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = prev
-        self.assertEqual(mod.normalize_vercel_path("/api/index?__vercel_path=/"), "/")
-        self.assertEqual(
-            mod.normalize_vercel_path("/api/index?__vercel_path=/api/india/stock&symbol=RELIANCE.NS&horizon=15d"),
-            "/api/india/stock?symbol=RELIANCE.NS&horizon=15d",
-        )
-        self.assertEqual(
-            mod.normalize_vercel_path("/api/india/status?probe=1"),
-            "/api/india/status?probe=1",
-        )
+    def test_wsgi_app_serves_root_and_healthz(self):
+        def call(path):
+            captured = {}
+
+            def start_response(status, headers):
+                captured["status"] = status
+                captured["headers"] = dict(headers)
+
+            body = b"".join(app.app({"REQUEST_METHOD": "GET", "PATH_INFO": path, "QUERY_STRING": ""}, start_response))
+            return captured["status"], captured["headers"], body
+
+        status, headers, body = call("/healthz")
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b'"status": "ok"', body)
+
+        status, headers, body = call("/")
+        self.assertEqual(status, "200 OK")
+        self.assertIn("text/html", headers.get("Content-Type", ""))
+        self.assertIn(b"Indian Stock Market", body)
 
 
 if __name__ == "__main__":
