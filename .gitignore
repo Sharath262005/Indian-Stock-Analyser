@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 trader/
+.vercel/
 .env
 .DS_Store
 Thumbs.db

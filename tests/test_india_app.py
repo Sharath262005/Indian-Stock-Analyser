@@ -70,5 +70,44 @@ class IndiaAppHolidayCalendar(unittest.TestCase):
         self.assertEqual(dates, ["2026-10-19", "2026-10-21", "2026-10-22"])
 
 
+class IndiaAppVercelSupport(unittest.TestCase):
+    def test_vercel_env_uses_tmp_sqlite_path(self):
+        old_vercel = os.environ.get("VERCEL")
+        old_db = os.environ.pop("DB_PATH", None)
+        old_data = os.environ.pop("DATA_DIR", None)
+        try:
+            os.environ["VERCEL"] = "1"
+            self.assertEqual(str(app._resolve_db_path()).replace("\\", "/"), "/tmp/analyser.db")
+        finally:
+            if old_vercel is None:
+                os.environ.pop("VERCEL", None)
+            else:
+                os.environ["VERCEL"] = old_vercel
+            if old_db is not None:
+                os.environ["DB_PATH"] = old_db
+            if old_data is not None:
+                os.environ["DATA_DIR"] = old_data
+
+    def test_normalize_vercel_path_restores_route_and_query(self):
+        path = os.path.join(ROOT, "api", "index.py")
+        prev = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec = importlib.util.spec_from_file_location("vercel_api_index", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            sys.dont_write_bytecode = prev
+        self.assertEqual(mod.normalize_vercel_path("/api/index?__vercel_path=/"), "/")
+        self.assertEqual(
+            mod.normalize_vercel_path("/api/index?__vercel_path=/api/india/stock&symbol=RELIANCE.NS&horizon=15d"),
+            "/api/india/stock?symbol=RELIANCE.NS&horizon=15d",
+        )
+        self.assertEqual(
+            mod.normalize_vercel_path("/api/india/status?probe=1"),
+            "/api/india/status?probe=1",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

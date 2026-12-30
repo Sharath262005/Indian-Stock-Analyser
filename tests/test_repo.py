@@ -39,9 +39,9 @@ class Repo(unittest.TestCase):
         self.assertEqual(found, sorted(SKILLS))
 
     def test_root_matches_the_reel(self):
-        root = {d for d in os.listdir(ROOT) if not d.startswith(".git") and d != "__pycache__"}
-        required = {".claude-plugin", "LICENSE", "Procfile", "README.md", "app.py",
-                    "dashboard.html", "render.yaml", "requirements.txt", "tests"} | set(SKILLS)
+        root = {d for d in os.listdir(ROOT) if not d.startswith(".git") and d not in ("__pycache__", ".vercel")}
+        required = {".claude-plugin", "LICENSE", "Procfile", "README.md", "api", "app.py",
+                    "dashboard.html", "render.yaml", "requirements.txt", "tests", "vercel.json"} | set(SKILLS)
         allowed = required | {"trader"}
         self.assertTrue(required.issubset(root), sorted(required - root))
         self.assertTrue(root.issubset(allowed), sorted(root - allowed))

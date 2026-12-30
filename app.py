@@ -245,6 +245,8 @@ def _resolve_db_path():
     vol = Path("/data")
     if vol.is_dir() and os.access(str(vol), os.W_OK):
         return vol / "analyser.db"
+    if os.environ.get("VERCEL"):
+        return Path("/tmp") / "analyser.db"
     return TRADER / "analyser.db"
 
 
@@ -1922,7 +1924,11 @@ def build_system_status(probe=False):
                 ("Google News India RSS", check_news),
             ]))
 
-    env_label = "Railway" if os.environ.get("RAILWAY_ENVIRONMENT") else ("Render" if os.environ.get("RENDER") else "Local")
+    env_label = (
+        "Vercel"
+        if os.environ.get("VERCEL")
+        else ("Railway" if os.environ.get("RAILWAY_ENVIRONMENT") else ("Render" if os.environ.get("RENDER") else "Local"))
+    )
     try:
         storage_info = db_stats()
     except Exception as exc:
